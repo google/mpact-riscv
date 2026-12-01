@@ -661,4 +661,62 @@ TEST_F(RiscVTopTest, IllegalInstructionTrap) {
   EXPECT_EQ(minstret_after.value(), 0);
 }
 
+// Test that InvalidateDecodeCache clears cached decoded instructions so the
+// decoder is invoked again on subsequent execution.
+TEST_F(RiscVTopTest, InvalidateDecodeCacheReDecodesInstruction) {
+  constexpr uint64_t kCodeAddr = 0x1000;
+  constexpr uint32_t kAddiX1_1 = 0x00100093u;  // addi x1, x0, 1
+  constexpr uint32_t kAddiX1_2 = 0x00200093u;  // addi x1, x0, 2
+
+  EXPECT_OK(riscv_top_->WriteMemory(kCodeAddr, &kAddiX1_1, sizeof(kAddiX1_1)));
+  EXPECT_OK(riscv_top_->WriteRegister("pc", kCodeAddr));
+  EXPECT_OK(riscv_top_->Step(1).status());
+  auto x1 = riscv_top_->ReadRegister("x1");
+  ASSERT_TRUE(x1.ok());
+  EXPECT_EQ(x1.value(), 1u);
+
+  // Overwrite memory without invalidating the decode cache: execution still
+  // uses the cached instruction.
+  EXPECT_OK(riscv_top_->WriteMemory(kCodeAddr, &kAddiX1_2, sizeof(kAddiX1_2)));
+  EXPECT_OK(riscv_top_->WriteRegister("pc", kCodeAddr));
+  EXPECT_OK(riscv_top_->Step(1).status());
+  x1 = riscv_top_->ReadRegister("x1");
+  ASSERT_TRUE(x1.ok());
+  EXPECT_EQ(x1.value(), 1u);
+
+  // After invalidating the decode cache, the updated instruction is decoded.
+  EXPECT_OK(riscv_top_->InvalidateDecodeCache());
+  EXPECT_OK(riscv_top_->WriteRegister("pc", kCodeAddr));
+  EXPECT_OK(riscv_top_->Step(1).status());
+  x1 = riscv_top_->ReadRegister("x1");
+  ASSERT_TRUE(x1.ok());
+  EXPECT_EQ(x1.value(), 2u);
+}
+
+// Test that InvalidateDecodeCache fails if called while the core is not halted.
+TEST_F(RiscVTopTest, InvalidateDecodeCacheFailsWhileExecuting) {
+  constexpr uint64_t kCodeAddr = 0x1000;
+  constexpr uint32_t kEbreak = 0x00100073u;  // ebreak
+
+  EXPECT_OK(riscv_top_->WriteMemory(kCodeAddr, &kEbreak, sizeof(kEbreak)));
+  EXPECT_OK(riscv_top_->WriteRegister("pc", kCodeAddr));
+
+  absl::Status status_during_step = absl::OkStatus();
+  bool handler_called = false;
+  state_->AddEbreakHandler(
+      [this, &status_during_step, &handler_called](const Instruction* inst) {
+        handler_called = true;
+        status_during_step = riscv_top_->InvalidateDecodeCache();
+        riscv_top_->RequestHalt(HaltReason::kUserRequest, inst);
+        return true;
+      });
+
+  EXPECT_OK(riscv_top_->Step(1).status());
+  EXPECT_TRUE(handler_called);
+  EXPECT_EQ(status_during_step.code(), absl::StatusCode::kFailedPrecondition);
+
+  // Once halted again, invalidation succeeds.
+  EXPECT_OK(riscv_top_->InvalidateDecodeCache());
+}
+
 }  // namespace

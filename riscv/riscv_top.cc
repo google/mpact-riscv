@@ -676,6 +676,17 @@ absl::StatusOr<size_t> RiscVTop::WriteMemory(uint64_t address,
   return length;
 }
 
+absl::Status RiscVTop::InvalidateDecodeCache() {
+  if (run_status_ != RunStatus::kHalted) {
+    return absl::FailedPreconditionError(
+        "InvalidateDecodeCache: Core must be halted");
+  }
+  if (rv_decode_cache_ != nullptr) {
+    rv_decode_cache_->InvalidateAll();
+  }
+  return absl::OkStatus();
+}
+
 bool RiscVTop::HasBreakpoint(uint64_t address) {
   return rv_breakpoint_manager_->HasBreakpoint(address);
 }

@@ -97,6 +97,9 @@ class RiscVTop : public generic::Component, public RiscVDebugInterface {
                                     size_t length) override;
   absl::StatusOr<size_t> WriteMemory(uint64_t address, const void* buf,
                                      size_t length) override;
+  // Invalidates all entries in the instruction decode cache. Returns
+  // FailedPreconditionError if the core is not halted.
+  absl::Status InvalidateDecodeCache();
   // Breakpoints.
   bool HasBreakpoint(uint64_t address) override;
   absl::Status SetSwBreakpoint(uint64_t address) override;
