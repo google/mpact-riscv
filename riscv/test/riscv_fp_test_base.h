@@ -1079,8 +1079,9 @@ class RiscVFPInstructionTestBase : public testing::Test {
             break;
           case FPRoundingMode::kRoundToNearestTiesToMax:
             // Round to nearest integer that is far from zero.
-            // e.g., 1.2 -> 2.0, -1.5 -> -2.0, -0.7 -> -1.0
+            // e.g., 1.2 -> 1.0, -1.5 -> -2.0, -0.7 -> -1.0
             if (base & 0b1 || rightshift_compressed) {
+              flags = (uint32_t)FPExceptions::kInexact;
               base += 0b1;
             }
             break;

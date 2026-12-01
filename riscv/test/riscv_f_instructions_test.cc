@@ -453,6 +453,23 @@ TEST_F(RV32FInstructionTest, RiscVFRMMFmaTies) {
   }
 }
 
+// In RMM, 2.5 becomes 3, so the conversion is inexact.
+TEST_F(RV32FInstructionTest, RiscVFRMMFCvtWsTieSetsInexact) {
+  SetSemanticFunction(&RiscVFCvtWs);
+  AppendRegisterOperands<RVFpRegister>({"f1"}, {});
+  AppendRegisterOperands<RV32Register>({}, {"x5"});
+  AppendRegisterOperands<RV32Register>({"x10"}, {});
+  instruction_->AppendDestination(
+      rv_fp_->fflags()->CreateSetDestinationOperand(0, "fflags"));
+  SetNaNBoxedRegisterValues<float, RVFpRegister>({{"f1", 2.5f}});
+  SetRegisterValues<int, RV32Register>({{"x10", 4}});  // RMM mode
+  rv_fp_->fflags()->Write(static_cast<uint32_t>(0));
+
+  instruction_->Execute(nullptr);
+
+  EXPECT_EQ(rv_fp_->fflags()->GetUint32(), *FPExceptions::kInexact);
+}
+
 class RV64FInstructionTest : public RiscVFPInstructionTestBase<RV64Register> {};
 
 TEST_F(RV64FInstructionTest, RiscVFClassZeroExtendsRd) {
