@@ -54,6 +54,16 @@ using ::mpact::sim::generic::BreakpointManager;
 using ::mpact::sim::generic::Config;
 using ::mpact::sim::util::Cache;
 
+namespace internal {
+
+// Clamps a transfer length to the valid range [address, max_address] without
+// overflowing (max_address - address + 1) when max_address == UINT64_MAX.
+// Returns 0 if length == 0 or address > max_address.
+size_t ClampMemoryAccessLength(uint64_t address, uint64_t max_address,
+                               size_t length);
+
+}  // namespace internal
+
 struct BranchTraceEntry {
   uint32_t from;
   uint32_t to;

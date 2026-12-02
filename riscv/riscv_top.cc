@@ -15,6 +15,7 @@
 #include "riscv/riscv_top.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -59,6 +60,29 @@ namespace riscv {
 
 using ::mpact::sim::generic::ActionPointManagerBase;
 using ::mpact::sim::generic::BreakpointManager;
+
+namespace {
+
+// Maximum DataBuffer chunk size used by ReadMemory/WriteMemory (4 MiB). Keeps
+// transfers within DataBufferFactory's cached free_list_ tier, caps transient
+// staging memory, and stays well below INT_MAX for MemoryInterface::Load/Store.
+constexpr size_t kMaxMemoryChunkSize = 4 * 1024 * 1024;
+
+}  // namespace
+
+namespace internal {
+
+size_t ClampMemoryAccessLength(uint64_t address, uint64_t max_address,
+                               size_t length) {
+  if (length == 0 || address > max_address) return 0;
+  const uint64_t max_distance = max_address - address;
+  if (static_cast<uint64_t>(length) - 1 <= max_distance) {
+    return length;
+  }
+  return static_cast<size_t>(max_distance + 1);
+}
+
+}  // namespace internal
 
 // Local helper function used to execute instructions.
 static inline bool ExecuteInstruction(Instruction* inst) {
@@ -647,14 +671,27 @@ absl::StatusOr<size_t> RiscVTop::ReadMemory(uint64_t address, void* buffer,
   if (address > state_->max_physical_address()) {
     return absl::InvalidArgumentError("Invalid memory address");
   }
-  uint64_t length64 = static_cast<uint64_t>(length);
-  length = std::min(length64, state_->max_physical_address() - address + 1);
-  auto* db = db_factory_.Allocate(length);
-  // Load bypassing any watch points/semihosting.
-  state_->memory()->Load(address, db, nullptr, nullptr);
-  std::memcpy(buffer, db->raw_ptr(), length);
-  db->DecRef();
-  return length;
+  if (length == 0) {
+    return 0;
+  }
+  if (buffer == nullptr) {
+    return absl::InvalidArgumentError("ReadMemory: Buffer is null");
+  }
+  const size_t total_length = internal::ClampMemoryAccessLength(
+      address, state_->max_physical_address(), length);
+  auto* dst = static_cast<uint8_t*>(buffer);
+  size_t offset = 0;
+  while (offset < total_length) {
+    const size_t chunk_size =
+        std::min(total_length - offset, kMaxMemoryChunkSize);
+    auto* db = db_factory_.Allocate(chunk_size);
+    // Load bypassing any watch points/semihosting.
+    state_->memory()->Load(address + offset, db, nullptr, nullptr);
+    std::memcpy(dst + offset, db->raw_ptr(), chunk_size);
+    db->DecRef();
+    offset += chunk_size;
+  }
+  return total_length;
 }
 
 absl::StatusOr<size_t> RiscVTop::WriteMemory(uint64_t address,
@@ -666,14 +703,27 @@ absl::StatusOr<size_t> RiscVTop::WriteMemory(uint64_t address,
   if (address > state_->max_physical_address()) {
     return absl::InvalidArgumentError("Invalid memory address");
   }
-  uint64_t length64 = static_cast<uint64_t>(length);
-  length = std::min(length64, state_->max_physical_address() - address + 1);
-  auto* db = db_factory_.Allocate(length);
-  std::memcpy(db->raw_ptr(), buffer, length);
-  // Store bypassing any watch points/semihosting.
-  state_->memory()->Store(address, db);
-  db->DecRef();
-  return length;
+  if (length == 0) {
+    return 0;
+  }
+  if (buffer == nullptr) {
+    return absl::InvalidArgumentError("WriteMemory: Buffer is null");
+  }
+  const size_t total_length = internal::ClampMemoryAccessLength(
+      address, state_->max_physical_address(), length);
+  const auto* src = static_cast<const uint8_t*>(buffer);
+  size_t offset = 0;
+  while (offset < total_length) {
+    const size_t chunk_size =
+        std::min(total_length - offset, kMaxMemoryChunkSize);
+    auto* db = db_factory_.Allocate(chunk_size);
+    std::memcpy(db->raw_ptr(), src + offset, chunk_size);
+    // Store bypassing any watch points/semihosting.
+    state_->memory()->Store(address + offset, db);
+    db->DecRef();
+    offset += chunk_size;
+  }
+  return total_length;
 }
 
 absl::Status RiscVTop::InvalidateDecodeCache() {

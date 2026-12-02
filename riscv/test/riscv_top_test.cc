@@ -14,19 +14,24 @@
 
 #include "riscv/riscv_top.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
-#include "googlemock/include/gmock/gmock.h"  // IWYU pragma: keep
+#include "googlemock/include/gmock/gmock.h"
 #include "googletest/include/gtest/gtest.h"
 #include "mpact/sim/generic/core_debug_interface.h"
+#include "mpact/sim/generic/data_buffer.h"
 #include "mpact/sim/generic/decoder_interface.h"
 #include "mpact/sim/generic/instruction.h"
+#include "mpact/sim/generic/ref_count.h"
 #include "mpact/sim/generic/type_helpers.h"
 #include "mpact/sim/util/memory/flat_demand_memory.h"
 #include "mpact/sim/util/memory/memory_interface.h"
@@ -518,6 +523,252 @@ TEST_F(RiscVTopTest, ReadWriteOutOfBoundMemory) {
   result = riscv_top_->WriteMemory(kTestMemerySize + 4, mem_bytes,
                                    sizeof(mem_bytes));
   EXPECT_FALSE(result.ok());
+}
+
+// Wrapping MemoryInterface test double that forwards all calls to a backing
+// MemoryInterface while recording per-call (address, byte_size) pairs for
+// single-address Load and Store invocations.
+class RecordingMemoryInterface : public mpact::sim::util::MemoryInterface {
+ public:
+  explicit RecordingMemoryInterface(mpact::sim::util::MemoryInterface* backing)
+      : backing_(backing) {}
+
+  void Load(uint64_t address, mpact::sim::generic::DataBuffer* db,
+            Instruction* inst,
+            mpact::sim::generic::ReferenceCount* context) override {
+    load_calls_.emplace_back(address, db->Get<uint8_t>().size());
+    backing_->Load(address, db, inst, context);
+  }
+
+  void Load(mpact::sim::generic::DataBuffer* address_db,
+            mpact::sim::generic::DataBuffer* mask_db, int el_size,
+            mpact::sim::generic::DataBuffer* db, Instruction* inst,
+            mpact::sim::generic::ReferenceCount* context) override {
+    backing_->Load(address_db, mask_db, el_size, db, inst, context);
+  }
+
+  void Store(uint64_t address, mpact::sim::generic::DataBuffer* db) override {
+    store_calls_.emplace_back(address, db->Get<uint8_t>().size());
+    backing_->Store(address, db);
+  }
+
+  void Store(mpact::sim::generic::DataBuffer* address_db,
+             mpact::sim::generic::DataBuffer* mask_db, int el_size,
+             mpact::sim::generic::DataBuffer* db) override {
+    backing_->Store(address_db, mask_db, el_size, db);
+  }
+
+  void ClearCalls() {
+    load_calls_.clear();
+    store_calls_.clear();
+  }
+
+  const std::vector<std::pair<uint64_t, size_t>>& load_calls() const {
+    return load_calls_;
+  }
+  const std::vector<std::pair<uint64_t, size_t>>& store_calls() const {
+    return store_calls_;
+  }
+
+ private:
+  mpact::sim::util::MemoryInterface* backing_;
+  std::vector<std::pair<uint64_t, size_t>> load_calls_;
+  std::vector<std::pair<uint64_t, size_t>> store_calls_;
+};
+
+// Verify ReadMemory/WriteMemory handle zero length, out-of-bounds precedence,
+// null buffers, max architectural physical address clamping, and multi-chunk
+// (>= 4 MiB) transfers, asserting the exact MemoryInterface chunk call
+// sequences.
+TEST_F(RiscVTopTest, ReadWriteMemoryValidationAndChunking) {
+  RecordingMemoryInterface recording_memory(memory_);
+  mpact::sim::util::MemoryInterface* orig_memory = state_->memory();
+  state_->set_memory(&recording_memory);
+
+  uint8_t dummy = 0x5A;
+  // Zero-length transfers succeed immediately without touching memory or
+  // dereferencing buffer.
+  auto res = riscv_top_->WriteMemory(0x1000, &dummy, 0);
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), 0);
+  res = riscv_top_->WriteMemory(0x1000, nullptr, 0);
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), 0);
+  res = riscv_top_->ReadMemory(0x1000, &dummy, 0);
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), 0);
+  res = riscv_top_->ReadMemory(0x1000, nullptr, 0);
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), 0);
+  EXPECT_THAT(recording_memory.load_calls(), testing::IsEmpty());
+  EXPECT_THAT(recording_memory.store_calls(), testing::IsEmpty());
+
+  // Out-of-bounds address validation takes precedence over length == 0.
+  const uint64_t oob_addr = riscv_top_->state()->max_physical_address() + 1;
+  EXPECT_EQ(riscv_top_->WriteMemory(oob_addr, &dummy, 0).status().code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(riscv_top_->ReadMemory(oob_addr, &dummy, 0).status().code(),
+            absl::StatusCode::kInvalidArgument);
+
+  // Null buffer with non-zero length returns InvalidArgumentError without
+  // issuing any Load/Store calls.
+  EXPECT_EQ(riscv_top_->WriteMemory(0x1000, nullptr, 4).status().code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(riscv_top_->ReadMemory(0x1000, nullptr, 4).status().code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(recording_memory.load_calls(), testing::IsEmpty());
+  EXPECT_THAT(recording_memory.store_calls(), testing::IsEmpty());
+
+  // Architectural max physical address (RiscVState clamps UINT64_MAX to the
+  // architecture's physical address width): writing/reading at address 0
+  // succeeds and accessing at max_physical_address clamps to 1 byte.
+  riscv_top_->state()->set_max_physical_address(
+      std::numeric_limits<uint64_t>::max());
+  const uint64_t max_addr = riscv_top_->state()->max_physical_address();
+  uint32_t write_val = 0xDEADBEEF;
+  uint32_t read_val = 0;
+  res = riscv_top_->WriteMemory(0, &write_val, sizeof(write_val));
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), sizeof(write_val));
+  res = riscv_top_->ReadMemory(0, &read_val, sizeof(read_val));
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), sizeof(read_val));
+  EXPECT_EQ(read_val, write_val);
+
+  recording_memory.ClearCalls();
+  uint8_t top_bytes[4] = {0x7C, 0x11, 0x22, 0x33};
+  uint8_t read_top[4] = {0};
+  res = riscv_top_->WriteMemory(max_addr, top_bytes, sizeof(top_bytes));
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), 1);
+  res = riscv_top_->ReadMemory(max_addr, read_top, sizeof(read_top));
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), 1);
+  EXPECT_EQ(read_top[0], 0x7C);
+  EXPECT_THAT(recording_memory.store_calls(),
+              testing::ElementsAre(testing::Pair(max_addr, 1)));
+  EXPECT_THAT(recording_memory.load_calls(),
+              testing::ElementsAre(testing::Pair(max_addr, 1)));
+
+  // Multi-chunk transfer crossing the 4 MiB chunk boundary with a partial tail.
+  constexpr size_t kChunkSize = 4 * 1024 * 1024;
+  constexpr size_t kTailSize = 137;
+  constexpr size_t kMultiChunkSize = kChunkSize + kTailSize;
+  constexpr uint64_t kBaseAddr = 0x100000;
+  std::vector<uint8_t> src(kMultiChunkSize);
+  for (size_t i = 0; i < kMultiChunkSize; ++i) {
+    src[i] = static_cast<uint8_t>((i * 31 + 7) & 0xFF);
+  }
+  recording_memory.ClearCalls();
+  res = riscv_top_->WriteMemory(kBaseAddr, src.data(), src.size());
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), kMultiChunkSize);
+  EXPECT_THAT(
+      recording_memory.store_calls(),
+      testing::ElementsAre(testing::Pair(kBaseAddr, kChunkSize),
+                           testing::Pair(kBaseAddr + kChunkSize, kTailSize)));
+
+  std::vector<uint8_t> dst(kMultiChunkSize, 0);
+  res = riscv_top_->ReadMemory(kBaseAddr, dst.data(), dst.size());
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), kMultiChunkSize);
+  EXPECT_EQ(dst, src);
+  EXPECT_THAT(
+      recording_memory.load_calls(),
+      testing::ElementsAre(testing::Pair(kBaseAddr, kChunkSize),
+                           testing::Pair(kBaseAddr + kChunkSize, kTailSize)));
+
+  // Exact chunk-size multiple (8 MiB = 2 full chunks, 0-byte remainder).
+  constexpr size_t kExactMultipleSize = 2 * kChunkSize;
+  std::vector<uint8_t> exact_src(kExactMultipleSize);
+  for (size_t i = 0; i < kExactMultipleSize; ++i) {
+    exact_src[i] = static_cast<uint8_t>((i * 17 + 3) & 0xFF);
+  }
+  recording_memory.ClearCalls();
+  res = riscv_top_->WriteMemory(kBaseAddr, exact_src.data(), exact_src.size());
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), kExactMultipleSize);
+  EXPECT_THAT(
+      recording_memory.store_calls(),
+      testing::ElementsAre(testing::Pair(kBaseAddr, kChunkSize),
+                           testing::Pair(kBaseAddr + kChunkSize, kChunkSize)));
+
+  std::vector<uint8_t> exact_dst(kExactMultipleSize, 0);
+  res = riscv_top_->ReadMemory(kBaseAddr, exact_dst.data(), exact_dst.size());
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), kExactMultipleSize);
+  EXPECT_EQ(exact_dst, exact_src);
+  EXPECT_THAT(
+      recording_memory.load_calls(),
+      testing::ElementsAre(testing::Pair(kBaseAddr, kChunkSize),
+                           testing::Pair(kBaseAddr + kChunkSize, kChunkSize)));
+
+  // Multi-chunk transfer clamped mid-second-chunk against max_physical_address.
+  constexpr size_t kClampedTail = 101;
+  constexpr size_t kClampedLen = kChunkSize + kClampedTail;
+  constexpr size_t kRequestedLen = kChunkSize + 512;
+  riscv_top_->state()->set_max_physical_address(kBaseAddr + kClampedLen - 1);
+  std::vector<uint8_t> clamped_src(kRequestedLen);
+  for (size_t i = 0; i < kRequestedLen; ++i) {
+    clamped_src[i] = static_cast<uint8_t>((i * 13 + 5) & 0xFF);
+  }
+  recording_memory.ClearCalls();
+  res = riscv_top_->WriteMemory(kBaseAddr, clamped_src.data(),
+                                clamped_src.size());
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), kClampedLen);
+  EXPECT_THAT(recording_memory.store_calls(),
+              testing::ElementsAre(
+                  testing::Pair(kBaseAddr, kChunkSize),
+                  testing::Pair(kBaseAddr + kChunkSize, kClampedTail)));
+
+  constexpr uint8_t kSentinel = 0xAA;
+  std::vector<uint8_t> clamped_dst(kRequestedLen, kSentinel);
+  res =
+      riscv_top_->ReadMemory(kBaseAddr, clamped_dst.data(), clamped_dst.size());
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), kClampedLen);
+  EXPECT_THAT(recording_memory.load_calls(),
+              testing::ElementsAre(
+                  testing::Pair(kBaseAddr, kChunkSize),
+                  testing::Pair(kBaseAddr + kChunkSize, kClampedTail)));
+  for (size_t i = 0; i < kClampedLen; ++i) {
+    ASSERT_EQ(clamped_dst[i], clamped_src[i]) << "mismatch at offset " << i;
+  }
+  for (size_t i = kClampedLen; i < kRequestedLen; ++i) {
+    ASSERT_EQ(clamped_dst[i], kSentinel) << "overwrote past clamp at " << i;
+  }
+
+  state_->set_memory(orig_memory);
+}
+
+// Verify ClampMemoryAccessLength directly across full 64-bit address spaces
+// (where max_address - address + 1 would wrap to 0 when max_address ==
+// UINT64_MAX and address == 0), zero lengths, and out-of-bounds addresses.
+TEST(ClampMemoryAccessLengthTest, Full64BitRangeWithoutWraparound) {
+  using ::mpact::sim::riscv::internal::ClampMemoryAccessLength;
+  constexpr uint64_t kU64Max = std::numeric_limits<uint64_t>::max();
+  constexpr size_t kSizeMax = std::numeric_limits<size_t>::max();
+
+  // Full 64-bit space: address 0, max_address == UINT64_MAX.
+  EXPECT_EQ(ClampMemoryAccessLength(0, kU64Max, 4), 4);
+  EXPECT_EQ(ClampMemoryAccessLength(0, kU64Max, kSizeMax), kSizeMax);
+
+  // Upper boundary of UINT64_MAX.
+  EXPECT_EQ(ClampMemoryAccessLength(kU64Max, kU64Max, 10), 1);
+  EXPECT_EQ(ClampMemoryAccessLength(kU64Max - 3, kU64Max, 10), 4);
+  EXPECT_EQ(ClampMemoryAccessLength(kU64Max - 3, kU64Max, 4), 4);
+  EXPECT_EQ(ClampMemoryAccessLength(kU64Max - 3, kU64Max, 3), 3);
+
+  // Zero-length inputs must not underflow length - 1.
+  EXPECT_EQ(ClampMemoryAccessLength(0, 0x1000, 0), 0);
+  EXPECT_EQ(ClampMemoryAccessLength(0, kU64Max - 1, 0), 0);
+  EXPECT_EQ(ClampMemoryAccessLength(0, kU64Max, 0), 0);
+
+  // Out-of-bounds addresses return 0 without underflowing max_address -
+  // address.
+  EXPECT_EQ(ClampMemoryAccessLength(0x1001, 0x1000, 4), 0);
+  EXPECT_EQ(ClampMemoryAccessLength(0x1001, 0x1000, 0), 0);
 }
 
 // This test will verify that the 64 bit version executes a program properly.
