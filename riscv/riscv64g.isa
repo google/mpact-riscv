@@ -1218,6 +1218,12 @@ slot riscv64chints {
     cslli_hint{: rd, I_ci_uimm6 : rd},
       disasm: "slli", "%rd, %rd, 0x%(I_ci_uimm6:x)",
       semfunc: "&RiscVINop";
+    csrli_hint{: c3rs1, I_ci_uimm6 : c3rs1},
+      disasm: "srli", "%c3rs1, %c3rs1, 0x%(I_ci_uimm6:x)",
+      semfunc: "&RiscVINop";
+    csrai_hint{: c3rs1, I_ci_uimm6 : c3rs1},
+      disasm: "srai", "%c3rs1, %c3rs1, 0x%(I_ci_uimm6:x)",
+      semfunc: "&RiscVINop";
     cadd_hint{: crs2, rd: rd},
       disasm: "add", "%rd, %rd, %crs2",
       semfunc: "&RiscVINop";

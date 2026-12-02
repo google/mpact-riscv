@@ -645,6 +645,12 @@ TEST_F(RiscV32GEncodingTest, RV32COpcodes) {
   EXPECT_EQ(enc_->GetOpcode(SlotEnum::kRiscv32g, 0), OpcodeEnum::kCunimp);
 }
 
+// c.slli x0, 0 is a hint. The other shifts by 0 decode as shifts.
+TEST_F(RiscV32GEncodingTest, RV32CShiftHintOpcodes) {
+  enc_->ParseInstruction(kCslli);
+  EXPECT_EQ(enc_->GetOpcode(SlotEnum::kRiscv32g, 0), OpcodeEnum::kCslliHint);
+}
+
 TEST_F(RiscV32GEncodingTest, RV32PrivilegedOpcodes) {
   enc_->ParseInstruction(kUret);
   EXPECT_EQ(enc_->GetOpcode(SlotEnum::kRiscv32g, 0), OpcodeEnum::kUret);

@@ -687,6 +687,20 @@ TEST_F(RiscV64GEncodingTest, RV64COpcodes) {
   EXPECT_EQ(enc_->GetOpcode(SlotEnum::kRiscv64g, 0), OpcodeEnum::kCunimp);
 }
 
+// With a shift amount of 0, c.slli, c.srli, and c.srai are hints.
+TEST_F(RiscV64GEncodingTest, RV64CShiftHintOpcodes) {
+  enc_->ParseInstruction(kCslli);
+  EXPECT_EQ(enc_->GetOpcode(SlotEnum::kRiscv64g, 0), OpcodeEnum::kCslliHint);
+  enc_->ParseInstruction(Set16Rd(kCslli, 1));
+  EXPECT_EQ(enc_->GetOpcode(SlotEnum::kRiscv64g, 0), OpcodeEnum::kCslliHint);
+  enc_->ParseInstruction(Set16Rs2(kCslli, 5));
+  EXPECT_EQ(enc_->GetOpcode(SlotEnum::kRiscv64g, 0), OpcodeEnum::kCslliHint);
+  enc_->ParseInstruction(kCsrli);
+  EXPECT_EQ(enc_->GetOpcode(SlotEnum::kRiscv64g, 0), OpcodeEnum::kCsrliHint);
+  enc_->ParseInstruction(kCsrai);
+  EXPECT_EQ(enc_->GetOpcode(SlotEnum::kRiscv64g, 0), OpcodeEnum::kCsraiHint);
+}
+
 TEST_F(RiscV64GEncodingTest, RV64PrivilegedOpcodes) {
   enc_->ParseInstruction(kUret);
   EXPECT_EQ(enc_->GetOpcode(SlotEnum::kRiscv64g, 0), OpcodeEnum::kUret);

@@ -300,6 +300,6 @@ instruction group RiscVCHints16[16] : Inst16Format {
   cli_hint  : CI : func3 == 0b010, rd == 0, op == 0b01;
   clui_hint : CI : func3 == 0b011, rd == 0, imm6 != 0, op == 0b01;
   cmv_hint  : CR : func4 == 0b1000, rs1 == 0, rs2 != 0, op == 0b10;
-  cslli_hint: CI : func3 == 0b000, imm6 != 0, rd == 0, op == 0b10;
+  cslli_hint: CI : func3 == 0b000, rd == 0, op == 0b10;
   cadd_hint : CR : func4 == 0b1001, rs1 == 0, rs2 != 0, rs2 != 2, rs2 != 3, rs2 != 4, rs2 != 5, op == 0b10;
 };
