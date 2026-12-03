@@ -38,6 +38,7 @@
 #include "mpact/sim/generic/register.h"
 #include "mpact/sim/generic/type_helpers.h"
 #include "mpact/sim/util/memory/cache.h"
+#include "mpact/sim/util/memory/memory_interface.h"
 #include "mpact/sim/util/memory/memory_watcher.h"
 #include "riscv/riscv_action_point_memory_interface.h"
 #include "riscv/riscv_debug_interface.h"
@@ -102,7 +103,8 @@ class RiscVTop : public generic::Component, public RiscVDebugInterface {
   absl::Status WriteRegister(const std::string& name, uint64_t value) override;
   absl::StatusOr<generic::DataBuffer*> GetRegisterDataBuffer(
       const std::string& name) override;
-  // Read and Write memory methods bypass any semihosting.
+  // Read and Write memory methods bypass internal data watchpoints on
+  // `memory_watcher_`.
   absl::StatusOr<size_t> ReadMemory(uint64_t address, void* buf,
                                     size_t length) override;
   absl::StatusOr<size_t> WriteMemory(uint64_t address, const void* buf,
@@ -221,6 +223,7 @@ class RiscVTop : public generic::Component, public RiscVDebugInterface {
   generic::DecoderInterface* rv_decoder_ = nullptr;
   // Decode cache, memory and memory watcher.
   generic::DecodeCache* rv_decode_cache_ = nullptr;
+  util::MemoryInterface* raw_memory_ = nullptr;
   util::MemoryWatcher* memory_watcher_ = nullptr;
   // Branch trace info - uses a circular buffer. The size is defined by the
   // constant kBranchTraceSize in the .cc file.

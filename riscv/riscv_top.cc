@@ -149,8 +149,10 @@ void RiscVTop::Initialize() {
   pc_ = state_->registers()->at(RiscVState::kPcName);
   rv_decode_cache_ = generic::DecodeCache::Create({16 * 1024, 2}, rv_decoder_);
 
-  // Replace the memory with the memory watcher.
-  memory_watcher_ = new util::MemoryWatcher(state_->memory());
+  // Replace the memory with the memory watcher, retaining the unwrapped
+  // interface so debugger reads/writes bypass watchpoints.
+  raw_memory_ = state_->memory();
+  memory_watcher_ = new util::MemoryWatcher(raw_memory_);
   state_->set_memory(memory_watcher_);
 
   counter_hardware_perf_.resize(kNumHardwarePerfCounters);
@@ -199,9 +201,10 @@ void RiscVTop::Initialize() {
     CHECK_OK(SetCsrCounter(name, counter_hardware_perf_[i]));
   }
 
-  // Set up break and action points.
+  // Set up break and action points using `raw_memory_` so breakpoint and
+  // disassembly memory swaps bypass internal data watchpoints.
   rv_action_point_memory_interface_ = new RiscVActionPointMemoryInterface(
-      state_->memory(),
+      raw_memory_,
       absl::bind_front(&generic::DecodeCache::Invalidate, rv_decode_cache_));
   rv_action_point_manager_ =
       new ActionPointManagerBase(rv_action_point_memory_interface_);
@@ -677,6 +680,11 @@ absl::StatusOr<size_t> RiscVTop::ReadMemory(uint64_t address, void* buffer,
   if (buffer == nullptr) {
     return absl::InvalidArgumentError("ReadMemory: Buffer is null");
   }
+  util::MemoryInterface* mem =
+      (state_->memory() == memory_watcher_) ? raw_memory_ : state_->memory();
+  if (mem == nullptr) {
+    return absl::FailedPreconditionError("ReadMemory: Memory is null");
+  }
   const size_t total_length = internal::ClampMemoryAccessLength(
       address, state_->max_physical_address(), length);
   auto* dst = static_cast<uint8_t*>(buffer);
@@ -685,8 +693,8 @@ absl::StatusOr<size_t> RiscVTop::ReadMemory(uint64_t address, void* buffer,
     const size_t chunk_size =
         std::min(total_length - offset, kMaxMemoryChunkSize);
     auto* db = db_factory_.Allocate(chunk_size);
-    // Load bypassing any watch points/semihosting.
-    state_->memory()->Load(address + offset, db, nullptr, nullptr);
+    // Load bypassing data watchpoints on `memory_watcher_`.
+    mem->Load(address + offset, db, nullptr, nullptr);
     std::memcpy(dst + offset, db->raw_ptr(), chunk_size);
     db->DecRef();
     offset += chunk_size;
@@ -709,6 +717,11 @@ absl::StatusOr<size_t> RiscVTop::WriteMemory(uint64_t address,
   if (buffer == nullptr) {
     return absl::InvalidArgumentError("WriteMemory: Buffer is null");
   }
+  util::MemoryInterface* mem =
+      (state_->memory() == memory_watcher_) ? raw_memory_ : state_->memory();
+  if (mem == nullptr) {
+    return absl::FailedPreconditionError("WriteMemory: Memory is null");
+  }
   const size_t total_length = internal::ClampMemoryAccessLength(
       address, state_->max_physical_address(), length);
   const auto* src = static_cast<const uint8_t*>(buffer);
@@ -718,8 +731,8 @@ absl::StatusOr<size_t> RiscVTop::WriteMemory(uint64_t address,
         std::min(total_length - offset, kMaxMemoryChunkSize);
     auto* db = db_factory_.Allocate(chunk_size);
     std::memcpy(db->raw_ptr(), src + offset, chunk_size);
-    // Store bypassing any watch points/semihosting.
-    state_->memory()->Store(address + offset, db);
+    // Store bypassing data watchpoints on `memory_watcher_`.
+    mem->Store(address + offset, db);
     db->DecRef();
     offset += chunk_size;
   }

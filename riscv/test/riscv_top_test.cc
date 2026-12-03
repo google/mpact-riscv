@@ -742,6 +742,153 @@ TEST_F(RiscVTopTest, ReadWriteMemoryValidationAndChunking) {
   state_->set_memory(orig_memory);
 }
 
+// Verify ReadMemory and WriteMemory bypass MemoryWatcher data watchpoints for
+// both single-chunk and multi-chunk (> 4 MiB) transfers without clobbering
+// halt reason or watchpoint state, while normal core accesses through
+// state_->memory() still trigger watchpoints.
+TEST_F(RiscVTopTest, ReadWriteMemoryBypassesDataWatchpoints) {
+  using ::mpact::sim::generic::AccessType;
+  using ::mpact::sim::util::MemoryWatcher;
+  constexpr uint64_t kWatchedAddr = 0x1000;
+  constexpr uint64_t kChunkBaseAddr = 0x100000;
+  constexpr size_t kChunkSize = 4 * 1024 * 1024;
+  constexpr size_t kMultiChunkSize = kChunkSize + 128;
+
+  ASSERT_EQ(state_->memory(), riscv_top_->memory_watcher());
+  ASSERT_TRUE(riscv_top_
+                  ->SetDataWatchpoint(kWatchedAddr, sizeof(uint32_t),
+                                      AccessType::kLoadStore)
+                  .ok());
+
+  int direct_load_hits = 0;
+  int direct_store_hits = 0;
+  ASSERT_TRUE(riscv_top_->memory_watcher()
+                  ->SetLoadWatchCallback(
+                      MemoryWatcher::AddressRange(
+                          kChunkBaseAddr, kChunkBaseAddr + kMultiChunkSize - 1),
+                      [&](uint64_t, int) { ++direct_load_hits; })
+                  .ok());
+  ASSERT_TRUE(riscv_top_->memory_watcher()
+                  ->SetStoreWatchCallback(
+                      MemoryWatcher::AddressRange(
+                          kChunkBaseAddr, kChunkBaseAddr + kMultiChunkSize - 1),
+                      [&](uint64_t, int) { ++direct_store_hits; })
+                  .ok());
+
+  // Single-chunk debug WriteMemory/ReadMemory over watched word bypasses
+  // watchpoints and leaves halt reason and watchpoint info untouched.
+  uint32_t write_word = 0x12345678u;
+  uint32_t read_word = 0;
+  auto res =
+      riscv_top_->WriteMemory(kWatchedAddr, &write_word, sizeof(uint32_t));
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), sizeof(uint32_t));
+  res = riscv_top_->ReadMemory(kWatchedAddr, &read_word, sizeof(uint32_t));
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), sizeof(uint32_t));
+  EXPECT_EQ(read_word, write_word);
+
+  // Multi-chunk (> 4 MiB) debug WriteMemory/ReadMemory across watched range
+  // bypasses MemoryWatcher on every chunk.
+  std::vector<uint8_t> src(kMultiChunkSize, 0x5Au);
+  src[kChunkSize + 17] = 0xA5u;
+  std::vector<uint8_t> dst(kMultiChunkSize, 0);
+  res = riscv_top_->WriteMemory(kChunkBaseAddr, src.data(), src.size());
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), kMultiChunkSize);
+  res = riscv_top_->ReadMemory(kChunkBaseAddr, dst.data(), dst.size());
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res.value(), kMultiChunkSize);
+  EXPECT_EQ(dst, src);
+
+  // Setting and clearing a software breakpoint at the watched address also
+  // bypasses `memory_watcher_` data watchpoints.
+  uint32_t nop_insn = 0x00000013u;  // addi x0, x0, 0 (32-bit RV32I nop).
+  ASSERT_TRUE(
+      riscv_top_->WriteMemory(kWatchedAddr, &nop_insn, sizeof(nop_insn)).ok());
+  ASSERT_TRUE(riscv_top_->SetSwBreakpoint(kWatchedAddr).ok());
+  ASSERT_TRUE(riscv_top_->ClearSwBreakpoint(kWatchedAddr).ok());
+  ASSERT_TRUE(
+      riscv_top_->WriteMemory(kWatchedAddr, &write_word, sizeof(write_word))
+          .ok());
+
+  EXPECT_EQ(direct_load_hits, 0);
+  EXPECT_EQ(direct_store_hits, 0);
+  auto halt_reason = riscv_top_->GetLastHaltReason();
+  ASSERT_TRUE(halt_reason.ok());
+  EXPECT_EQ(halt_reason.value(), *RiscVTop::HaltReason::kNone);
+  uint64_t wp_addr = 0xFFFFu;
+  AccessType wp_type = AccessType::kLoadStore;
+  riscv_top_->GetWatchpointInfo(wp_addr, wp_type);
+  EXPECT_EQ(wp_addr, 0u);
+  EXPECT_EQ(wp_type, AccessType::kNone);
+
+  // Normal core memory access through state_->memory() still triggers the
+  // armed data watchpoint.
+  auto* db = state_->db_factory()->Allocate<uint32_t>(1);
+  state_->memory()->Load(kWatchedAddr, db, nullptr, nullptr);
+  EXPECT_EQ(db->Get<uint32_t>(0), write_word);
+  db->DecRef();
+  halt_reason = riscv_top_->GetLastHaltReason();
+  ASSERT_TRUE(halt_reason.ok());
+  EXPECT_EQ(halt_reason.value(), *RiscVTop::HaltReason::kDataWatchPoint);
+  riscv_top_->GetWatchpointInfo(wp_addr, wp_type);
+  EXPECT_EQ(wp_addr, kWatchedAddr);
+  EXPECT_EQ(wp_type, AccessType::kLoadStore);
+
+  // Post-init null memory interface returns FailedPreconditionError cleanly,
+  // while preserving zero-length fast path and null-buffer InvalidArgument
+  // precedence.
+  mpact::sim::util::MemoryInterface* orig_memory = state_->memory();
+  state_->set_memory(nullptr);
+  EXPECT_EQ(riscv_top_->ReadMemory(kWatchedAddr, &read_word, sizeof(uint32_t))
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(riscv_top_->WriteMemory(kWatchedAddr, &write_word, sizeof(uint32_t))
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+  auto zero_read = riscv_top_->ReadMemory(kWatchedAddr, &read_word, 0);
+  ASSERT_TRUE(zero_read.ok()) << zero_read.status();
+  EXPECT_EQ(zero_read.value(), 0u);
+  auto zero_write = riscv_top_->WriteMemory(kWatchedAddr, &write_word, 0);
+  ASSERT_TRUE(zero_write.ok()) << zero_write.status();
+  EXPECT_EQ(zero_write.value(), 0u);
+  EXPECT_EQ(riscv_top_->ReadMemory(kWatchedAddr, nullptr, sizeof(uint32_t))
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(riscv_top_->WriteMemory(kWatchedAddr, nullptr, sizeof(uint32_t))
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+  state_->set_memory(orig_memory);
+
+  // Pre-init null backing memory (state_->memory() == memory_watcher_ with
+  // raw_memory_ == nullptr) also returns FailedPreconditionError via the
+  // unwrap branch instead of crashing inside MemoryWatcher.
+  RiscVState null_state("RV32Null", RiscVXlen::RV32, nullptr);
+  RiscV32Decoder null_decoder(&null_state, nullptr);
+  RiscVTop null_top("RiscV32Null", &null_state, &null_decoder);
+  ASSERT_EQ(null_state.memory(), null_top.memory_watcher());
+  EXPECT_EQ(null_top.ReadMemory(kWatchedAddr, &read_word, sizeof(uint32_t))
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(null_top.WriteMemory(kWatchedAddr, &write_word, sizeof(uint32_t))
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+  auto null_zero_read = null_top.ReadMemory(kWatchedAddr, &read_word, 0);
+  ASSERT_TRUE(null_zero_read.ok()) << null_zero_read.status();
+  EXPECT_EQ(null_zero_read.value(), 0u);
+  EXPECT_EQ(null_top.ReadMemory(kWatchedAddr, nullptr, sizeof(uint32_t))
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+}
+
 // Verify ClampMemoryAccessLength directly across full 64-bit address spaces
 // (where max_address - address + 1 would wrap to 0 when max_address ==
 // UINT64_MAX and address == 0), zero lengths, and out-of-bounds addresses.
