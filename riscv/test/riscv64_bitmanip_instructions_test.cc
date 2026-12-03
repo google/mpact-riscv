@@ -64,6 +64,7 @@ using ::mpact::sim::riscv::RV64::RiscVShAddUw;
 using ::mpact::sim::riscv::RV64::RiscVSlliUw;
 using ::mpact::sim::riscv::RV64::RiscVXnor;
 using ::mpact::sim::riscv::RV64::RiscVZextH;
+using ::mpact::sim::riscv::RV64::RiscVZextW;
 
 using ::mpact::sim::generic::ImmediateOperand;
 using ::mpact::sim::generic::Instruction;
@@ -477,10 +478,9 @@ TEST_F(RV64BitmanipInstructionTest, RV64Sextb) {
   EXPECT_EQ(GetRegisterValue<int64_t>(kX3), 0xffff'ffff'ffff'fff8ULL);
 }
 
-/*
 TEST_F(RV64BitmanipInstructionTest, RV64Zextw) {
   AppendRegisterOperands({kX1}, {kX3});
-  SetSemanticFunction(&RiscVZextw);
+  SetSemanticFunction(&RiscVZextW);
 
   SetRegisterValues<uint64_t>({{kX1, 0xa5a5'a5a5'1234'5678ULL}});
   instruction_->Execute(nullptr);
@@ -490,7 +490,6 @@ TEST_F(RV64BitmanipInstructionTest, RV64Zextw) {
   instruction_->Execute(nullptr);
   EXPECT_EQ(GetRegisterValue<int64_t>(kX3), 0x9234'5678ULL);
 }
-*/
 
 TEST_F(RV64BitmanipInstructionTest, RV64Zexth) {
   AppendRegisterOperands({kX1}, {kX3});

@@ -50,6 +50,7 @@ slot rvm23 :
   riscv_zihintntl,
   riscv_czihintntl,
   riscv_zca32,
+  riscv_zca_hints,
   riscv_zcb32,
   riscv_zcf32,
   riscv_zcmp32,

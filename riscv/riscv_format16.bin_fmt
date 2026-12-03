@@ -144,12 +144,14 @@ format CLB[16] : Inst16Format {
   fields:
     unsigned func6[6];
     unsigned rs1p[3];
-    unsigned uimm2[2];
+    unsigned uimm0[1];
+    unsigned uimm1[1];
     unsigned rdp[3];
     unsigned op[2];
   overlays:
     unsigned rs1[5] = 0b01, rs1p;
     unsigned rd[5] = 0b01, rdp;
+    unsigned uimm2[2] = uimm1, uimm0;
 };
 
 format CLH[16] : Inst16Format {
@@ -184,6 +186,8 @@ format CMPP[16] : Inst16Format {
     unsigned rlist[4];
     unsigned spimm[2];
     unsigned op[2];
+  overlays:
+    unsigned spimm6[6] = spimm, 0b0000;
 };
 
 
@@ -191,12 +195,14 @@ format CSB[16] : Inst16Format {
   fields:
     unsigned func6[6];
     unsigned rs1p[3];
-    unsigned uimm2[2];
+    unsigned uimm0[1];
+    unsigned uimm1[1];
     unsigned rs2p[3];
     unsigned op[2];
   overlays:
     unsigned rs1[5] = 0b01, rs1p;
     unsigned rs2[5] = 0b01, rs2p;
+    unsigned uimm2[2] = uimm1, uimm0;
 };
 
 format CSH[16] : Inst16Format {
@@ -229,12 +235,12 @@ format CMJT[16] : Inst16Format {
     unsigned func6[6];
     unsigned index[8];
     unsigned op[2];
-}
+};
 
 format CMopType[16] : Inst16Format {
   fields:
     unsigned func4[4];
     unsigned num[5];
-    unsigned rd[5];
+    unsigned zero5[5];
     unsigned op[2];
 };

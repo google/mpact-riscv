@@ -86,6 +86,7 @@ void RiscVSlliUw(const Instruction* instruction);
 void RiscVAndn(const Instruction* instruction);
 void RiscVOrn(const Instruction* instruction);
 void RiscVXnor(const Instruction* instruction);
+void RiscVNot(const Instruction* instruction);
 // These functions take 1 source operands, rs1, and one destination operand rd.
 void RiscVClz(const Instruction* instruction);
 void RiscVClzw(const Instruction* instruction);
@@ -102,7 +103,9 @@ void RiscVMinu(const Instruction* instruction);
 // These functions take 1 source operands, rs1, and one destination operand rd.
 void RiscVSextB(const Instruction* instruction);
 void RiscVSextH(const Instruction* instruction);
+void RiscVZextB(const Instruction* instruction);
 void RiscVZextH(const Instruction* instruction);
+void RiscVZextW(const Instruction* instruction);
 // These functions take 2 source operands, rs1, rs2, and one destination operand
 // rd.
 void RiscVRol(const Instruction* instruction);

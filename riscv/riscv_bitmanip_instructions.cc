@@ -390,6 +390,13 @@ void RiscVZextB(const Instruction* instruction) {
       [](uint8_t a) -> UIntReg { return static_cast<UIntReg>(a); });
 }
 
+// Zero extend word.
+void RiscVZextW(const Instruction* instruction) {
+  RiscVUnaryOp<RegisterType, UIntReg, uint32_t>(
+      instruction,
+      [](uint32_t a) -> UIntReg { return static_cast<UIntReg>(a); });
+}
+
 // Rotate left.
 void RiscVRol(const Instruction* instruction) {
   RiscVBinaryOp<RegisterType, UIntReg, UIntReg>(

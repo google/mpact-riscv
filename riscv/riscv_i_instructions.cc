@@ -24,7 +24,6 @@
 #include "mpact/sim/generic/instruction.h"
 #include "mpact/sim/generic/register.h"
 #include "mpact/sim/generic/type_helpers.h"
-#include "riscv/riscv_csr.h"
 #include "riscv/riscv_instruction_helpers.h"
 #include "riscv/riscv_register.h"
 #include "riscv/riscv_state.h"
@@ -46,14 +45,8 @@ namespace {
 template <typename UIntReg>
 bool IsTargetMisaligned(UIntReg target, const Instruction* instruction) {
   auto* state = static_cast<RiscVState*>(instruction->state());
-  auto res =
-      state->csr_set()->GetCsr(static_cast<uint64_t>(RiscVCsrEnum::kMIsa));
-  bool has_c_extension =
-      res.ok() && (res.value() != nullptr) &&
-      ((res.value()->GetUint64() &
-        static_cast<uint64_t>(IsaExtensions::kCompressed)) != 0);
-  if (!has_c_extension && ((target & 0x3) != 0)) {
-    state->Trap(/*is_interrupt*/ false, /*trap_value*/ target,
+  if (state->IsInstructionAddressMisaligned(target)) {
+    state->Trap(/*is_interrupt=*/false, /*trap_value=*/target,
                 *ExceptionCode::kInstructionAddressMisaligned,
                 instruction->address(), instruction);
     return true;

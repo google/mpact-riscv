@@ -15,6 +15,13 @@
 // This file refactors the original "C" extension into the new set of Zc*
 // extensions. These should be preferred for new simulator targets.
 
+isa RiscVZce64 {
+  namespace mpact::sim::riscv::zce64;
+  slots {
+    riscv_zce64;
+  }
+}
+
 // Non floating point compact instructions from "C".
 
 slot riscv_zca32 {
@@ -99,13 +106,13 @@ slot riscv_zca32 {
       resources: {next_pc, c3rs1 : c3rs1[0..]},
       disasm: "andi", "%c3rs1, %c3rs1, %I_ci_imm6",
       semfunc: "&RV32::RiscVIAnd";
-    cmv{: crs2 , x0: crd},
-      resources: {next_pc, crs2, x0 : crd[0..]},
-      disasm: "mv", "%crd, %crs2",
+    cmv{: crs2, x0 : rd},
+      resources: {next_pc, crs2, x0 : rd[0..]},
+      disasm: "mv", "%rd, %crs2",
       semfunc: "&RV32::RiscVIAdd";
-    cadd{: crs2, crd: crd},
-      resources: {next_pc, crs2, crd : crd[0..]},
-      disasm: "add", "%crd, %crd, %crs2",
+    cadd{: crs2, rd : rd},
+      resources: {next_pc, crs2, rd : rd[0..]},
+      disasm: "add", "%rd, %rd, %crs2",
       semfunc: "&RV32::RiscVIAdd";
     cand{: c3rs1, c3rs2 : c3rs1},
       resources: {next_pc, c3rs1, c3rs2 : c3rs1[0..]},
@@ -141,11 +148,27 @@ slot riscv_zca64 : riscv_zca32 {
   default size = 2;
   opcodes {
     clwsp = override, semfunc: "&RV64::RiscVILw", "&RV64::RiscVILwChild";
+    cldsp{(: x2, I_ci_uimm6x8 : ), (: : rd)},
+      resources:{next_pc, x2 : rd[0..]},
+      disasm: "c.ldsp", "%rd, %I_ci_uimm6x8(%x2)",
+      semfunc: "&RV64::RiscVILd", "&RV64::RiscVILdChild";
     cswsp = override, semfunc: "&RV64::RiscVISw";
+    csdsp{: x2, I_css_uimm6x8, crs2 : },
+      resources: {next_pc, x2, crs2},
+      disasm: "c.sdsp", "%crs2, %I_css_uimm6x8(%x2)",
+      semfunc: "&RV64::RiscVISd";
     clw = override, semfunc: "&RV64::RiscVILw", "&RV64::RiscVILwChild";
+    cld{(: c3rs1, I_cl_uimm5x8 : ), (: : c3rd)},
+      resources: {next_pc, c3rs1 : c3rd[0..]},
+      disasm: "c.ld", "%c3rd, %I_cl_uimm5x8(%c3rs1)",
+      semfunc: "&RV64::RiscVILd", "&RV64::RiscVILdChild";
     csw = override, semfunc: "&RV64::RiscVISw";
+    csd{: c3rs1, I_cl_uimm5x8, c3rs2 : },
+      resources: {next_pc, c3rs1, c3rs2},
+      disasm: "c.sd", "%c3rs2, %I_cl_uimm5x8(%c3rs1)",
+      semfunc: "&RV64::RiscVISd";
     cj = override, semfunc: "&RV64::RiscVIJal";
-    cjal = override, semfunc: "&RV64::RiscVIJal";
+    cjal = delete;
     cjr = override, semfunc: "&RV64::RiscVIJalr";
     cjalr = override, semfunc: "&RV64::RiscVIJalr";
     cbeqz = override, semfunc: "&RV64::RiscVIBeq";
@@ -153,6 +176,10 @@ slot riscv_zca64 : riscv_zca32 {
     cli = override, semfunc: "&RV64::RiscVIAdd";
     clui = override, semfunc: "&RV64::RiscVILui";
     caddi = override, semfunc: "&RV64::RiscVIAdd";
+    caddiw{: rd, I_ci_imm6 : rd},
+      resources: {next_pc, rd : rd[0..]},
+      disasm: "c.addiw", "%rd, %rd, %I_ci_imm6",
+      semfunc: "&RV64::RiscVIAddw";
     caddi16sp = override, semfunc: "&RV64::RiscVIAdd";
     caddi4spn = override, semfunc: "&RV64::RiscVIAdd";
     cslli = override, semfunc: "&RV64::RiscVISll";
@@ -165,6 +192,14 @@ slot riscv_zca64 : riscv_zca32 {
     cor = override, semfunc: "&RV64::RiscVIOr";
     cxor = override, semfunc: "&RV64::RiscVIXor";
     csub = override, semfunc: "&RV64::RiscVISub";
+    caddw{: c3rs1, c3rs2 : c3rs1},
+      resources: {next_pc, c3rs1, c3rs2 : c3rs1[0..]},
+      disasm: "c.addw", "%c3rs1, %c3rs1, %c3rs2",
+      semfunc: "&RV64::RiscVIAddw";
+    csubw{: c3rs1, c3rs2 : c3rs1},
+      resources: {next_pc, c3rs1, c3rs2 : c3rs1[0..]},
+      disasm: "c.subw", "%c3rs1, %c3rs1, %c3rs2",
+      semfunc: "&RV64::RiscVISubw";
   }
 }
 
@@ -190,19 +225,6 @@ slot riscv_zcf32 {
       resources: {next_pc, c3rs1, c3frs2},
       disasm: "fsw", "%c3frs2, %I_cl_uimm5x4(%c3rs1)",
       semfunc: "&RV32::RiscVISw";
-  }
-}
-
-slot riscv_zcf64 {
-  includes {
-    #include "riscv/riscv_i_instructions.h"
-  }
-  default size = 2;
-  opcodes {
-    cflwsp = override, semfunc: "&RV64::RiscVILw", "&RV64::RiscVILwChild";
-    cfswsp = override, semfunc: "&RV64::RiscVISw";
-    cflw = override, semfunc: "&RV64::RiscVILw", "&RV64::RiscVILwChild";
-    cfsw = override, semfunc: "&RV64::RiscVISw";
   }
 }
 
@@ -247,22 +269,24 @@ slot riscv_zcd64 {
 slot riscv_zcb32 {
   includes {
     #include "riscv/riscv_bitmanip_instructions.h"
+    #include "riscv/riscv_i_instructions.h"
+    #include "riscv/riscv_m_instructions.h"
   }
   default size = 2;
-    opcodes {
-    c_lbu{(: c3rs1, uimm2b),(: : c3rs2)},
-      resources: {c3rs1 : c3rs2},
-      disasm: "c.lbu", "%c3rs2, %uimm2b(%c3rs1)",
+  opcodes {
+    c_lbu{(: c3rs1, uimm2b), (: : c3rd)},
+      resources: {c3rs1 : c3rd},
+      disasm: "c.lbu", "%c3rd, %uimm2b(%c3rs1)",
       semfunc: "&RV32::RiscVILbu", "&RV32::RiscVILbuChild";
-    c_lhu{(: c3rs1, uimm2h),(: : c3rs2)},
-      resources: {c3rs1 : c3rs2},
-      disasm: "c.lhu", "c3rs2, %uimm2h(%c3rs1)",
+    c_lhu{(: c3rs1, uimm2h), (: : c3rd)},
+      resources: {c3rs1 : c3rd},
+      disasm: "c.lhu", "%c3rd, %uimm2h(%c3rs1)",
       semfunc: "&RV32::RiscVILhu", "&RV32::RiscVILhuChild";
-    c_lh{(: c3rs1, uimm2h),(: : c3rs2)},
-      resources: {c3rs1 : c3rs2},
-      disasm: "c.lh", "%c3rs2, %uimm2h(%c3rs1)",
+    c_lh{(: c3rs1, uimm2h), (: : c3rd)},
+      resources: {c3rs1 : c3rd},
+      disasm: "c.lh", "%c3rd, %uimm2h(%c3rs1)",
       semfunc: "&RV32::RiscVILh", "&RV32::RiscVILhChild";
-    c_sb{ : c3rs1, uimm2b, c3rs2},
+    c_sb{: c3rs1, uimm2b, c3rs2},
       resources: {c3rs1, c3rs2},
       disasm: "c.sb", "%c3rs2, %uimm2b(%c3rs1)",
       semfunc: "&RV32::RiscVISb";
@@ -270,54 +294,56 @@ slot riscv_zcb32 {
       resources: {c3rs1, c3rs2},
       disasm: "c.sh", "%c3rs2, %uimm2h(%c3rs1)",
       semfunc: "&RV32::RiscVISh";
-    c_zext_b{: c3rs1 : c3rd},
-      resources: {c3rs1: c3rd},
+    c_zext_b{: c3rs1 : c3rs1},
+      resources: {c3rs1 : c3rs1},
       disasm: "c.zext.b", "%c3rs1",
       semfunc: "&RV32::RiscVZextB";
-    c_sext_b{: c3rs1 : c3rd},
-      resources: {c3rs1 : c3rd},
-      disasm: "c.sext.b", "c3rs1",
+    c_sext_b{: c3rs1 : c3rs1},
+      resources: {c3rs1 : c3rs1},
+      disasm: "c.sext.b", "%c3rs1",
       semfunc: "&RV32::RiscVSextB";
-    c_zext_h{: c3rs1 : c3rd},
-      resources: {c3rs1 : c3rd},
-      disasm: "c.zext.h", "c3rs1",
+    c_zext_h{: c3rs1 : c3rs1},
+      resources: {c3rs1 : c3rs1},
+      disasm: "c.zext.h", "%c3rs1",
       semfunc: "&RV32::RiscVZextH";
-    c_sext_h{: c3rs1 : c3rd},
-      resources: {c3rs1 : c3rd},
-      disasm: "c.sext.h", "c3rs1",
+    c_sext_h{: c3rs1 : c3rs1},
+      resources: {c3rs1 : c3rs1},
+      disasm: "c.sext.h", "%c3rs1",
       semfunc: "&RV32::RiscVSextH";
-    c_not{: c3rs1 : c3rd},
-      resources: {c3rs1 : c3rd},
-      disasm: "c.not", "c3rs1",
+    c_not{: c3rs1 : c3rs1},
+      resources: {c3rs1 : c3rs1},
+      disasm: "c.not", "%c3rs1",
       semfunc: "&RV32::RiscVNot";
-    c_mul{: c3rs1, c3rs2 : c3rd},
-      resources: {c3rs1, c3rs2 : c3rd},
-      disasm: "c.mul", "%c3rd, %c3rs2",
+    c_mul{: c3rs1, c3rs2 : c3rs1},
+      resources: {c3rs1, c3rs2 : c3rs1},
+      disasm: "c.mul", "%c3rs1, %c3rs2",
       semfunc: "&RV32::MMul";
   }
 }
 
-slot riscv_zcb64 {
+slot riscv_zcb64 : riscv_zcb32 {
   includes {
     #include "riscv/riscv_bitmanip_instructions.h"
+    #include "riscv/riscv_i_instructions.h"
+    #include "riscv/riscv_m_instructions.h"
   }
   default size = 2;
-    opcodes {
+  opcodes {
     c_lbu = override, semfunc: "&RV64::RiscVILbu", "&RV64::RiscVILbuChild";
-    c_lhu = override, semfunc: "&RV64::RiscVLhu", "&RV64::RiscVILhuChild";
-    c_lh = override, semfunc: "&RV64::RiscVLh", "&RV64::RiscVILhChild";
-    c_sb = override, semfunc: "&RV64::RiscVSb";
-    c_sh = override, semfunc: "&RV64::RiscVSh";
+    c_lhu = override, semfunc: "&RV64::RiscVILhu", "&RV64::RiscVILhuChild";
+    c_lh = override, semfunc: "&RV64::RiscVILh", "&RV64::RiscVILhChild";
+    c_sb = override, semfunc: "&RV64::RiscVISb";
+    c_sh = override, semfunc: "&RV64::RiscVISh";
     c_zext_b = override, semfunc: "&RV64::RiscVZextB";
     c_sext_b = override, semfunc: "&RV64::RiscVSextB";
     c_zext_h = override, semfunc: "&RV64::RiscVZextH";
     c_sext_h = override, semfunc: "&RV64::RiscVSextH";
-    c_not = override, semfunc: "&RV64::RiscV";
+    c_not = override, semfunc: "&RV64::RiscVNot";
     c_mul = override, semfunc: "&RV64::MMul";
-    c_sext_w{: c3rs1 : c3rd},
-      resources: {c3rs1 : c3rd},
-      disasm: "c.sext.w", "%c3rs1",
-      semfunc: "&RV64::RiscVSextW";
+    c_zext_w{: c3rs1 : c3rs1},
+      resources: {c3rs1 : c3rs1},
+      disasm: "c.zext.w", "%c3rs1",
+      semfunc: "&RV64::RiscVZextW";
   }
 }
 
@@ -328,62 +354,44 @@ slot riscv_zcmp32 {
   default size = 2;
   opcodes {
     cm_push{: x2, spimm6, rlist, [rlist] : x2},
-      resources: {x2, [rlist] : x2},
+      resources: {x2 : x2},
       disasm: "cm.push",
       semfunc: "&RV32::RiscVZCmpPush";
-    cm_pop{: x2, spimm6, rlist : x2, [rlist]},
-      resources: {x2 : x2, [rlist]},
+    cm_pop{: x2, spimm6, rlist : [rlist], x2},
+      resources: {x2 : x2},
       disasm: "cm.pop",
       semfunc: "&RV32::RiscVZCmpPop";
-    cm_popret{: x2, spimm6, rlist : x2, [rlist]},
-      resources: {x2 : x2, [rlist]},
+    cm_popret{: x2, spimm6, rlist : [rlist], x2, next_pc},
+      resources: {x2 : x2, next_pc},
       disasm: "cm.popret",
       semfunc: "&RV32::RiscVZCmpPopRet";
-    cm_popretz{: x2, spimm6, rlist : x2, [rlist]},
-      resources: {x2 : x2, [rlist]},
+    cm_popretz{: x2, spimm6, rlist : [rlist], x2, x10, next_pc},
+      resources: {x2 : x2, x10, next_pc},
       disasm: "cm.popretz",
       semfunc: "&RV32::RiscVZCmpPopRetz";
-    cm_mvsa01{ : x10, x11 : sreg1, sreg2},
+    cm_mvsa01{: x10, x11 : sreg1, sreg2},
       resources: {x10, x11 : sreg1, sreg2},
-      disasm: "cm.mvsa01","%sreg1, %sreg2",
+      disasm: "cm.mvsa01", "%sreg1, %sreg2",
       semfunc: "&RV32::RiscVZCmpMvTwoRegs";
-    cm_mva01s{ : sreg1, sreg2 : x10, x11 },
+    cm_mva01s{: sreg1, sreg2 : x10, x11},
       resources: {sreg1, sreg2 : x10, x11},
       disasm: "cm.mva01s", "%sreg1, %sreg2",
       semfunc: "&RV32::RiscVZCmpMvTwoRegs";
   }
 }
 
-slot riscv_zcmp64 {
+slot riscv_zcmp64 : riscv_zcmp32 {
   includes {
     #include "riscv/riscv_zc_instructions.h"
   }
   default size = 2;
   opcodes {
-    cm_push{ : x2, spimm6, rlist, [rlist] : x2},
-      resources: {[rlist]},
-      disasm: "cm.push",
-      semfunc: "&RV64::RiscVZCmpPush";
-    cm_pop{ : x2, spimm6, rlist : [rlist], x2},
-      resources: { : [rlist]},
-      disasm: "cm.pop",
-      semfunc: "&RV64::RiscVZCmpPop";
-    cm_popret{ : x2, spimm6, rlist, x1 : [rlist], x2, next_pc},
-      resources: { : [rlist]},
-      disasm: "cm.popret",
-      semfunc: "&RV64::RiscVZCmpPopRet";
-    cm_popretz{ : x2, spimm6, rlist, x1 : [rlist], x2, x10, next_pc},
-      resources: { : [rlist]},
-      disasm: "cm.popretz",
-      semfunc: "&RV64::RiscVZCmpPopRetz";
-    cm_mvsa01{ : x10, x11 : sreg1, sreg2},
-      resources: {x10, x11 : sreg1, sreg2},
-      disasm: "cm.mvsa01", "%sreg1, %sreg2",
-      semfunc: "&RV64::RiscVZCmpMvTwoRegs";
-    cm_mva01s{ : sreg1, sreg2 : x10, x11},
-      resources: {sreg1, sreg2 : x10, x11},
-      disasm: "cm.mva01s", "%sreg1, %sreg2",
-      semfunc: "&RV64::RiscVZCmpMvTwoRegs";
+    cm_push = override, semfunc: "&RV64::RiscVZCmpPush";
+    cm_pop = override, semfunc: "&RV64::RiscVZCmpPop";
+    cm_popret = override, semfunc: "&RV64::RiscVZCmpPopRet";
+    cm_popretz = override, semfunc: "&RV64::RiscVZCmpPopRetz";
+    cm_mvsa01 = override, semfunc: "&RV64::RiscVZCmpMvTwoRegs";
+    cm_mva01s = override, semfunc: "&RV64::RiscVZCmpMvTwoRegs";
   }
 }
 
@@ -395,16 +403,16 @@ slot riscv_zcmt32 {
   opcodes {
     cm_jt{: index : next_pc},
       resources: {: next_pc},
-      disasm: "cm.jt",
+      disasm: "cm.jt", "%index",
       semfunc: "&RV32::RiscVZCmtJt";
     cm_jalt{: index : next_pc, x1},
       resources: {: next_pc, x1},
-      disasm: "cm.jalt",
+      disasm: "cm.jalt", "%index",
       semfunc: "&RV32::RiscVZCmtJalt";
   }
 }
 
-slot riscv_zcmt64 {
+slot riscv_zcmt64 : riscv_zcmt32 {
   includes {
     #include "riscv/riscv_zc_instructions.h"
   }
@@ -413,4 +421,78 @@ slot riscv_zcmt64 {
     cm_jt = override, semfunc: "&RV64::RiscVZCmtJt";
     cm_jalt = override, semfunc: "&RV64::RiscVZCmtJalt";
   }
+}
+
+slot riscv_zca_shift_hints {
+  default size = 2;
+  includes {
+    #include "riscv/riscv_i_instructions.h"
+  }
+  opcodes {
+    csrli_hint{},
+      disasm: "c.srli",
+      semfunc: "&RiscVINop";
+    csrai_hint{},
+      disasm: "c.srai",
+      semfunc: "&RiscVINop";
+    cslli_shamt0_hint{},
+      disasm: "c.slli",
+      semfunc: "&RiscVINop";
+  }
+}
+
+slot riscv_zca_common_hints {
+  default size = 2;
+  includes {
+    #include "riscv/riscv_i_instructions.h"
+  }
+  opcodes {
+    cnop_hint{},
+      disasm: "c.nop",
+      semfunc: "&RiscVINop";
+    caddi_hint{},
+      disasm: "c.addi",
+      semfunc: "&RiscVINop";
+    cli_hint{},
+      disasm: "c.li",
+      semfunc: "&RiscVINop";
+    clui_hint{},
+      disasm: "c.lui",
+      semfunc: "&RiscVINop";
+    cmv_hint{},
+      disasm: "c.mv",
+      semfunc: "&RiscVINop";
+    cadd_hint{},
+      disasm: "c.add",
+      semfunc: "&RiscVINop";
+    cslli_hint{},
+      disasm: "c.slli",
+      semfunc: "&RiscVINop";
+  }
+}
+
+slot riscv_zca_ntl_hints {
+  default size = 2;
+  includes {
+    #include "riscv/riscv_i_instructions.h"
+  }
+  opcodes {
+    cadd_ntl_hint{},
+      disasm: "c.ntl",
+      semfunc: "&RiscVINop";
+  }
+}
+
+slot riscv_zca_hints : riscv_zca_common_hints, riscv_zca_shift_hints {
+}
+
+slot riscv_zca_all_hints : riscv_zca_hints, riscv_zca_ntl_hints {
+}
+
+slot riscv_zce64 :
+  riscv_zca64, riscv_zca_all_hints, riscv_zcb64, riscv_zcmp64, riscv_zcmt64 {
+  default size = 2;
+  default opcode =
+    disasm: "Illegal instruction at 0x%(@:08x)",
+    semfunc: "&RiscVIllegalInstruction";
 }

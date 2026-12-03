@@ -20,18 +20,15 @@
 // Compact instruction formats.
 
 // Non floating point compact instructions from "C".
-instruction group RiscVCZca[16] : Inst16Format {
+instruction group RiscVCZcaCommon[16] : Inst16Format {
   caddi4spn : CIW: func3 == 0b000, op == 0b00, imm8 != 0;
   clw       : CL : func3 == 0b010, op == 0b00;
   csw       : CS : func3 == 0b110, op == 0b00;
   cnop      : CI : func3 == 0b000, imm1 == 0, rs1 == 0, imm5 == 0, op == 0b01;
   caddi     : CI : func3 == 0b000, imm6 != 0, rd != 0, op == 0b01;
-  cjal      : CJ : func3 == 0b001, op == 0b01;
   cli       : CI : func3 == 0b010, rd != 0, op == 0b01;
-  caddi16sp : CI : func3 == 0b011, rd == 2, op == 0b01;
-  clui      : CI : func3 == 0b011, rd != 0, rd != 2, op == 0b01;
-  csrli     : CB : func3 == 0b100, imm3 == 0b000, op == 0b01;
-  csrai     : CB : func3 == 0b100, imm3 == 0b001, op == 0b01;
+  caddi16sp : CI : func3 == 0b011, rd == 2, ci_imm10 != 0, op == 0b01;
+  clui      : CI : func3 == 0b011, rd != 0, rd != 2, imm18 != 0, op == 0b01;
   candi     : CB : func3 == 0b100, func2 == 0b10, op == 0b01;
   csub      : CA : func6 == 0b100'011, func2 == 0b00, op == 0b01;
   cxor      : CA : func6 == 0b100'011, func2 == 0b01, op == 0b01;
@@ -40,7 +37,6 @@ instruction group RiscVCZca[16] : Inst16Format {
   cj        : CJ : func3 == 0b101, op == 0b01;
   cbeqz     : CB : func3 == 0b110, op == 0b01;
   cbnez     : CB : func3 == 0b111, op == 0b01;
-  cslli     : CI : func3 == 0b000, imm1 == 0, rs1 != 0, op == 0b10;
   clwsp     : CI : func3 == 0b010, rd != 0, op == 0b10;
   cjr       : CR : func4 == 0b1000, rs1 != 0, rs2 == 0, op == 0b10;
   cmv       : CR : func4 == 0b1000, rs1 != 0, rs2 != 0, op == 0b10;
@@ -49,6 +45,69 @@ instruction group RiscVCZca[16] : Inst16Format {
   cadd      : CR : func4 == 0b1001, rs1 != 0, rs2 != 0, op == 0b10;
   cswsp     : CSS: func3 == 0b110, op == 0b10;
 }
+
+instruction group RiscVCZca32Only[16] : Inst16Format {
+  cjal      : CJ : func3 == 0b001, op == 0b01;
+  csrli     : CB : func3 == 0b100, imm3 == 0b000, shamt != 0, op == 0b01;
+  csrai     : CB : func3 == 0b100, imm3 == 0b001, shamt != 0, op == 0b01;
+  cslli     : CI : func3 == 0b000, imm1 == 0, rs1 != 0, uimm6 != 0, op == 0b10;
+}
+
+instruction group RiscVCZca64Only[16] : Inst16Format {
+  cld       : CL : func3 == 0b011, op == 0b00;
+  csd       : CS : func3 == 0b111, op == 0b00;
+  caddiw    : CI : func3 == 0b001, rs1 != 0, op == 0b01;
+  csrli     : CB : func3 == 0b100, func2 == 0b00, shamt != 0, op == 0b01;
+  csrai     : CB : func3 == 0b100, func2 == 0b01, shamt != 0, op == 0b01;
+  csubw     : CA : func6 == 0b100'111, func2 == 0b00, op == 0b01;
+  caddw     : CA : func6 == 0b100'111, func2 == 0b01, op == 0b01;
+  cslli     : CI : func3 == 0b000, rs1 != 0, uimm6 != 0, op == 0b10;
+  cldsp     : CI : func3 == 0b011, rd != 0, op == 0b10;
+  csdsp     : CSS: func3 == 0b111, op == 0b10;
+}
+
+instruction group RiscVCZca = {RiscVCZcaCommon, RiscVCZca32Only};
+instruction group RiscVCZca64 = {RiscVCZcaCommon, RiscVCZca64Only};
+
+// Compressed shift-by-zero HINTs (valid on both RV32 and RV64 because shamt == 0
+// forces bit 12 = 0).
+instruction group RiscVCZcaShiftHints[16] : Inst16Format {
+  csrli_hint        : CB : func3 == 0b100, func2 == 0b00, shamt == 0, op == 0b01;
+  csrai_hint        : CB : func3 == 0b100, func2 == 0b01, shamt == 0, op == 0b01;
+  cslli_shamt0_hint : CI : func3 == 0b000, uimm6 == 0, op == 0b10;
+}
+
+// Remaining Zca HINTs common to RV32 and RV64. Excludes rs2 in 2..5 for
+// c.add x0, rs2 so targets with Zihintntl do not collide.
+instruction group RiscVCZcaCommonHints[16] : Inst16Format {
+  cnop_hint  : CI : func3 == 0b000, imm6 != 0, rs1 == 0, op == 0b01;
+  caddi_hint : CI : func3 == 0b000, imm6 == 0, rd != 0, op == 0b01;
+  cli_hint   : CI : func3 == 0b010, rd == 0, op == 0b01;
+  clui_hint  : CI : func3 == 0b011, rd == 0, imm18 != 0, op == 0b01;
+  cmv_hint   : CR : func4 == 0b1000, rs1 == 0, rs2 != 0, op == 0b10;
+  cadd_hint  : CR : func4 == 0b1001, rs1 == 0, rs2 != 0, rs2 != 2, rs2 != 3, rs2 != 4, rs2 != 5, op == 0b10;
+}
+
+// Covers c.add x0, x2..x5 when RiscVCZihintntl is not included.
+instruction group RiscVCZcaNtlHints[16] : Inst16Format {
+  cadd_ntl_hint : CR : func4 == 0b1001, rs1 == 0, rs2 >= 2, rs2 <= 5, op == 0b10;
+}
+
+instruction group RiscVCZca32HintsOnly[16] : Inst16Format {
+  cslli_hint : CI : func3 == 0b000, imm1 == 0, rd == 0, uimm6 != 0, op == 0b10;
+}
+
+instruction group RiscVCZca64HintsOnly[16] : Inst16Format {
+  cslli_hint : CI : func3 == 0b000, rd == 0, uimm6 != 0, op == 0b10;
+}
+
+// Callers without RiscVCZihintntl should also include RiscVCZcaNtlHints.
+instruction group RiscVCZca32Hints = {
+  RiscVCZcaCommonHints, RiscVCZcaShiftHints, RiscVCZca32HintsOnly
+};
+instruction group RiscVCZca64Hints = {
+  RiscVCZcaCommonHints, RiscVCZcaShiftHints, RiscVCZca64HintsOnly
+};
 
 // Single-precision floating point compact instructions from "C".
 instruction group RiscVCZcf[16] : Inst16Format {
@@ -82,7 +141,7 @@ instruction group RiscVCZcb32[16] : Inst16Format {
 }
 
 // For 64 bit CPUs the zext_w instruction is added.
-instruction group RiscV64Zcb64[64] : Inst16Format {
+instruction group RiscVCZcb64[16] : Inst16Format {
   c_zext_w : CU : func6 == 0b100'111, func5 == 0b11100, op == 0b01;
 }
 

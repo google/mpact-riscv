@@ -15,6 +15,7 @@
 #include "riscv/riscv64_decoder.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 #include "absl/log/check.h"
@@ -39,14 +40,24 @@
 
 namespace {
 
+using ::mpact::sim::generic::Instruction;
 using ::mpact::sim::generic::operator*;  // NOLINT: clang-tidy false positive.
+using ::mpact::sim::riscv::ExceptionCode;
 using ::mpact::sim::riscv::IsaExtensions;
 using ::mpact::sim::riscv::RiscV64Decoder;
 using ::mpact::sim::riscv::RiscVCsrEnum;
+using ::mpact::sim::riscv::RiscVIalign;
 using ::mpact::sim::riscv::RiscVState;
 using ::mpact::sim::riscv::RiscVXlen;
 using ::mpact::sim::riscv::isa64::OpcodeEnum;
 using ::mpact::sim::util::LogSink;
+
+struct InstructionDeleter {
+  void operator()(Instruction* inst) const {
+    if (inst != nullptr) inst->DecRef();
+  }
+};
+using InstructionPtr = std::unique_ptr<Instruction, InstructionDeleter>;
 
 constexpr uint16_t kCNopOpcode = 0b000'0'00000'00000'01;
 
@@ -163,6 +174,79 @@ TEST_F(RiscV64DecoderTest, BadAddressNoCompressedInstructions) {
   ASSERT_NE(inst, nullptr);
   EXPECT_EQ(inst->opcode(), static_cast<uint32_t>(OpcodeEnum::kNone));
   inst->DecRef();
+}
+
+TEST_F(RiscV64DecoderTest, Ialign16AllowsTwoByteAddressWithMisaCCleared) {
+  auto* db = db_factory_.Allocate<uint16_t>(1);
+  db->Set<uint16_t>(0, kCNopOpcode);
+  memory_.Store(0x4322, db);
+  db->DecRef();
+
+  state_.misa()->Set(state_.misa()->GetUint64() & ~*IsaExtensions::kCompressed);
+  state_.set_ialign(RiscVIalign::k16Bit);
+
+  InstructionPtr inst(decoder_.DecodeInstruction(0x4322));
+  ASSERT_NE(inst, nullptr);
+  EXPECT_EQ(inst->opcode(), static_cast<uint32_t>(OpcodeEnum::kCnop));
+}
+
+TEST_F(RiscV64DecoderTest, Ialign16TrapsOnOddAddressWithTwoByteMaskedEpc) {
+  bool trap_taken = false;
+  uint64_t trap_value = 0;
+  uint64_t trap_code = 0;
+  uint64_t trap_epc = 0;
+  state_.set_on_trap([&](bool /*is_interrupt*/, uint64_t value, uint64_t code,
+                         uint64_t epc, const Instruction*) {
+    trap_taken = true;
+    trap_value = value;
+    trap_code = code;
+    trap_epc = epc;
+    return true;
+  });
+
+  state_.misa()->Set(state_.misa()->GetUint64() & ~*IsaExtensions::kCompressed);
+  state_.set_ialign(RiscVIalign::k16Bit);
+
+  InstructionPtr inst(decoder_.DecodeInstruction(0x4323));
+  ASSERT_NE(inst, nullptr);
+  EXPECT_EQ(inst->opcode(), static_cast<uint32_t>(OpcodeEnum::kNone));
+  inst->Execute(nullptr);
+  EXPECT_TRUE(trap_taken);
+  EXPECT_EQ(trap_value, 0x4323);
+  EXPECT_EQ(trap_code, *ExceptionCode::kInstructionAddressMisaligned);
+  EXPECT_EQ(trap_epc, 0x4322);
+}
+
+TEST_F(RiscV64DecoderTest, Ialign32TrapsOnTwoByteAddressWithMisaCSet) {
+  auto* db = db_factory_.Allocate<uint16_t>(1);
+  db->Set<uint16_t>(0, kCNopOpcode);
+  memory_.Store(0x4322, db);
+  db->DecRef();
+
+  bool trap_taken = false;
+  uint64_t trap_value = 0;
+  uint64_t trap_code = 0;
+  uint64_t trap_epc = 0;
+  state_.set_on_trap([&](bool /*is_interrupt*/, uint64_t value, uint64_t code,
+                         uint64_t epc, const Instruction*) {
+    trap_taken = true;
+    trap_value = value;
+    trap_code = code;
+    trap_epc = epc;
+    return true;
+  });
+
+  state_.misa()->Set(state_.misa()->GetUint64() | *IsaExtensions::kCompressed);
+  state_.set_ialign(RiscVIalign::k32Bit);
+
+  InstructionPtr inst(decoder_.DecodeInstruction(0x4322));
+  ASSERT_NE(inst, nullptr);
+  EXPECT_EQ(inst->opcode(), static_cast<uint32_t>(OpcodeEnum::kNone));
+  inst->Execute(nullptr);
+  EXPECT_TRUE(trap_taken);
+  EXPECT_EQ(trap_value, 0x4322);
+  EXPECT_EQ(trap_code, *ExceptionCode::kInstructionAddressMisaligned);
+  EXPECT_EQ(trap_epc, 0x4320);
 }
 
 }  // namespace

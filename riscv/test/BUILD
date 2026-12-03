@@ -348,9 +348,15 @@ cc_test(
         "rvm23_encoding_test.cc",
     ],
     deps = [
+        "//riscv:riscv_encoding_common",
+        "//riscv:riscv_getters",
+        "//riscv:riscv_state",
+        "//riscv:riscv_zc_getters",
         "//riscv:rvm23_bin_fmt",
         "//riscv:rvm23_isa",
         "@com_google_googletest//:gtest_main",
+        "@mpact-sim//mpact/sim/generic:core",
+        "@mpact-sim//mpact/sim/util/memory",
     ],
 )
 
@@ -1006,6 +1012,7 @@ cc_test(
         "@com_google_googletest//:gtest_main",
         "@mpact-sim//mpact/sim/generic:core",
         "@mpact-sim//mpact/sim/generic:instruction",
+        "@mpact-sim//mpact/sim/generic:type_helpers",
         "@mpact-sim//mpact/sim/util/memory",
     ],
 )
@@ -1021,6 +1028,29 @@ cc_test(
         "@com_google_googletest//:gtest_main",
         "@mpact-sim//mpact/sim/generic:core",
         "@mpact-sim//mpact/sim/generic:instruction",
+        "@mpact-sim//mpact/sim/generic:type_helpers",
+        "@mpact-sim//mpact/sim/util/memory",
+    ],
+)
+
+cc_test(
+    name = "riscv_zc64_encoding_test",
+    size = "small",
+    srcs = ["riscv_zc64_encoding_test.cc"],
+    deps = [
+        "//riscv:riscv_encoding_common",
+        "//riscv:riscv_getters",
+        "//riscv:riscv_state",
+        "//riscv:riscv_zc64_bin_fmt",
+        "//riscv:riscv_zc64_isa",
+        "//riscv:riscv_zc_getters",
+        "@abseil-cpp//absl/log",
+        "@abseil-cpp//absl/strings:string_view",
+        "@com_google_googletest//:gtest_main",
+        "@mpact-sim//mpact/sim/generic:arch_state",
+        "@mpact-sim//mpact/sim/generic:core",
+        "@mpact-sim//mpact/sim/generic:instruction",
+        "@mpact-sim//mpact/sim/generic:type_helpers",
         "@mpact-sim//mpact/sim/util/memory",
     ],
 )

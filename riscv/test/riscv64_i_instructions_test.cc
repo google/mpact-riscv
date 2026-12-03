@@ -36,6 +36,9 @@ namespace {
 
 using ::mpact::sim::generic::ImmediateOperand;
 using ::mpact::sim::generic::Instruction;
+using ::mpact::sim::riscv::ExceptionCode;
+using ::mpact::sim::riscv::IsaExtensions;
+using ::mpact::sim::riscv::RiscVIalign;
 using ::mpact::sim::riscv::RiscVState;
 using ::mpact::sim::riscv::RiscVXlen;
 using ::mpact::sim::riscv::RV64Register;
@@ -171,6 +174,21 @@ TEST_F(RV64IInstructionTest, RV64IJalMisaligned) {
   EXPECT_EQ(trap_epc_, instruction_->address());
 }
 
+TEST_F(RV64IInstructionTest, RV64IJalIalign16WithMisaCCleared) {
+  AppendRegisterOperands({}, {RiscVState::kPcName, kX3});
+  AppendImmediateOperands<uint64_t>({2});
+  SetSemanticFunction(&::mpact::sim::riscv::RV64::RiscVIJal);
+  state_->misa()->Set(state_->misa()->GetUint64() &
+                      ~static_cast<uint64_t>(IsaExtensions::kCompressed));
+  state_->set_ialign(RiscVIalign::k16Bit);
+  trap_taken_ = false;
+  instruction_->Execute(nullptr);
+  EXPECT_FALSE(trap_taken_);
+  // kInstAddress (0x2468) + 2 == 0x246a; link == 0x2468 + 4 == 0x246c.
+  EXPECT_EQ(GetRegisterValue<uint64_t>(RiscVState::kPcName), 0x246a);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX3), 0x246c);
+}
+
 TEST_F(RV64IInstructionTest, RV64IJalr) {
   AppendRegisterOperands({kX1}, {RiscVState::kPcName, kX3});
   AppendImmediateOperands<uint64_t>({kOffset});
@@ -205,6 +223,58 @@ TEST_F(RV64IInstructionTest, RV64IJalrMisaligned) {
       static_cast<uint64_t>(
           ::mpact::sim::riscv::ExceptionCode::kInstructionAddressMisaligned));
   EXPECT_EQ(trap_epc_, instruction_->address());
+}
+
+TEST_F(RV64IInstructionTest, RV64IJalrIalign32WithMisaCSet) {
+  AppendRegisterOperands({kX1}, {RiscVState::kPcName, kX3});
+  AppendImmediateOperands<uint64_t>({2});
+  SetSemanticFunction(&::mpact::sim::riscv::RV64::RiscVIJalr);
+  SetRegisterValues<uint64_t>({{kX1, 0}});
+  state_->set_ialign(RiscVIalign::k32Bit);
+  trap_taken_ = false;
+  instruction_->Execute(nullptr);
+  EXPECT_TRUE(trap_taken_);
+  EXPECT_FALSE(trap_is_interrupt_);
+  EXPECT_EQ(trap_value_, 2);
+  EXPECT_EQ(trap_code_, static_cast<uint64_t>(
+                            ExceptionCode::kInstructionAddressMisaligned));
+  EXPECT_EQ(trap_epc_, 0x2468);
+}
+
+TEST_F(RV64IInstructionTest, RV64IBeqTwoByteTargetTrapsWhenMisaCCleared) {
+  AppendRegisterOperands({kX1, kX2}, {RiscVState::kPcName});
+  AppendImmediateOperands<int64_t>({2});
+  SetSemanticFunction(&::mpact::sim::riscv::RV64::RiscVIBeq);
+  SetRegisterValues<uint64_t>(
+      {{kX1, 42}, {kX2, 42}, {RiscVState::kPcName, kInstAddress}});
+  state_->misa()->Set(state_->misa()->GetUint64() &
+                      ~static_cast<uint64_t>(IsaExtensions::kCompressed));
+
+  trap_taken_ = false;
+  instruction_->Execute(nullptr);
+  EXPECT_TRUE(trap_taken_);
+  EXPECT_FALSE(trap_is_interrupt_);
+  // Target 0x2468 + 2 == 0x246a is reported in trap_value_.
+  EXPECT_EQ(trap_value_, 0x246a);
+  EXPECT_EQ(trap_code_, static_cast<uint64_t>(
+                            ExceptionCode::kInstructionAddressMisaligned));
+  EXPECT_EQ(trap_epc_, 0x2468);
+}
+
+TEST_F(RV64IInstructionTest, RV64IBeqIalign16WithMisaCCleared) {
+  AppendRegisterOperands({kX1, kX2}, {RiscVState::kPcName});
+  AppendImmediateOperands<int64_t>({2});
+  SetSemanticFunction(&::mpact::sim::riscv::RV64::RiscVIBeq);
+  SetRegisterValues<uint64_t>(
+      {{kX1, 42}, {kX2, 42}, {RiscVState::kPcName, kInstAddress}});
+  state_->misa()->Set(state_->misa()->GetUint64() &
+                      ~static_cast<uint64_t>(IsaExtensions::kCompressed));
+  state_->set_ialign(RiscVIalign::k16Bit);
+
+  trap_taken_ = false;
+  instruction_->Execute(nullptr);
+  EXPECT_FALSE(trap_taken_);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(RiscVState::kPcName), 0x246a);
 }
 
 TEST_F(RV64IInstructionTest, RV64IAddwOverflow) {

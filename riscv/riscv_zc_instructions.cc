@@ -14,10 +14,15 @@
 
 #include "riscv/riscv_zc_instructions.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 
+#include "mpact/sim/generic/data_buffer.h"
 #include "mpact/sim/generic/instruction.h"
+#include "mpact/sim/generic/type_helpers.h"
 #include "riscv/riscv_instruction_helpers.h"
 #include "riscv/riscv_register.h"
 #include "riscv/riscv_state.h"
@@ -27,286 +32,237 @@
 namespace mpact::sim::riscv {
 
 using ::mpact::sim::generic::Instruction;
-
-namespace RV32 {
+using ::mpact::sim::generic::operator*;  // NOLINT: clang-tidy false positive.
 
 namespace {
 
-constexpr int kStackAdjBase[] = {
-    0, 0, 0, 0, 16, 16, 16, 16, 32, 32, 32, 32, 48, 48, 48, 64,
+enum class ZCmpPopKind {
+  kPop,
+  kPopRet,
+  kPopRetz,
 };
 
-}  // namespace
+template <typename UIntReg>
+constexpr std::array<int, 16> StackAdjBase() {
+  if constexpr (sizeof(UIntReg) == 4) {
+    return {0, 0, 0, 0, 16, 16, 16, 16, 32, 32, 32, 32, 48, 48, 48, 64};
+  } else {
+    return {0, 0, 0, 0, 16, 16, 32, 32, 48, 48, 64, 64, 80, 80, 96, 112};
+  }
+}
 
-using RegType = ::mpact::sim::riscv::RV32Register;
-using UIntReg = typename std::make_unsigned<typename RegType::ValueType>::type;
-using IntReg = typename std::make_signed<UIntReg>::type;
-
-// Zcmp instructions.
-void RiscVZCmpPush(const Instruction* inst) {
-  RiscVState* state = static_cast<RiscVState*>(inst->state());
-  int num_regs = inst->SourcesSize() - 3;
-  auto* db = state->db_factory()->Allocate<UIntReg>(num_regs);
+template <typename RegType>
+void ZCmpPush(const Instruction* inst) {
+  using UIntReg =
+      typename std::make_unsigned<typename RegType::ValueType>::type;
+  auto* state = static_cast<RiscVState*>(inst->state());
+  const int num_regs = inst->SourcesSize() - 3;
+  const UIntReg sp = generic::GetInstructionSource<UIntReg>(inst, 0);
+  const UIntReg byte_size = static_cast<UIntReg>(sizeof(UIntReg) * num_regs);
+  const UIntReg start_address = sp - byte_size;
+  const uint64_t arch_limit = std::min<uint64_t>(
+      state->max_physical_address(), std::numeric_limits<UIntReg>::max());
+  if (start_address > arch_limit ||
+      (byte_size - 1) > (arch_limit - start_address)) {
+    state->Trap(/*is_interrupt=*/false, start_address,
+                *ExceptionCode::kStoreAccessFault, inst->address(), inst);
+    return;
+  }
+  generic::DataBuffer* db = state->db_factory()->Allocate<UIntReg>(num_regs);
   auto db_span = db->Get<UIntReg>();
   // Get the register values and put them in the data buffer.
   for (int i = 0; i < num_regs; ++i) {
-    auto value = generic::GetInstructionSource<UIntReg>(inst, i + 3);
-    db_span[i] = value;
+    db_span[i] = generic::GetInstructionSource<UIntReg>(inst, i + 3);
   }
   // Store the data buffer to memory.
-  auto sp = generic::GetInstructionSource<UIntReg>(inst, 0);
-  state->StoreMemory(inst, sp - sizeof(UIntReg) * num_regs, db);
+  state->StoreMemory(inst, start_address, db);
   db->DecRef();
-  // Compute the stack adjustment.
-  auto spimm6 = generic::GetInstructionSource<UIntReg>(inst, 1);
-  auto rlist = generic::GetInstructionSource<UIntReg>(inst, 2);
-  auto sp_adjustment = spimm6 + kStackAdjBase[rlist];
-  // Compute the new stack pointer.
-  sp -= sp_adjustment;
-  RiscVWriteReg<RegType, UIntReg>(inst, 0, sp);
+  // Compute the stack adjustment and new stack pointer.
+  const UIntReg spimm6 = generic::GetInstructionSource<UIntReg>(inst, 1);
+  const UIntReg rlist = generic::GetInstructionSource<UIntReg>(inst, 2);
+  const UIntReg sp_adjustment = spimm6 + StackAdjBase<UIntReg>()[rlist];
+  RiscVWriteReg<RegType, UIntReg>(inst, 0, sp - sp_adjustment);
 }
 
-namespace {
-
-// This helper pops the number of registers specified into the appropriate
-// destination operands, and then adjusts the stack pointer.
-void RiscVZCmpPopHelper(const Instruction* inst, int size) {
-  RiscVState* state = static_cast<RiscVState*>(inst->state());
-  // Compute the stack adjustment.
-  auto spimm6 = generic::GetInstructionSource<UIntReg>(inst, 1);
-  auto rlist = generic::GetInstructionSource<UIntReg>(inst, 2);
-  auto sp_adjustment = spimm6 + kStackAdjBase[rlist];
-  auto* db = state->db_factory()->Allocate<UIntReg>(size);
-  // Load registers from the stack.
-  auto sp = generic::GetInstructionSource<UIntReg>(inst, 0);
-  // Start address = sp + sp_adjustment - sizeof(UIntReg) * size;
-  uint64_t start_address = sp + sp_adjustment - sizeof(UIntReg) * size;
+// Pops the registers specified in [rlist], adjusts sp, optionally zeros a0, and
+// optionally jumps to the popped ra (with bit 0 cleared per Zcmp spec).
+// Traps atomically before committing sp / a0 / next_pc on access or alignment
+// faults.
+template <typename RegType>
+void ZCmpPop(const Instruction* inst, ZCmpPopKind kind) {
+  using UIntReg =
+      typename std::make_unsigned<typename RegType::ValueType>::type;
+  auto* state = static_cast<RiscVState*>(inst->state());
+  int extra_dests = 1;  // x2.
+  if (kind == ZCmpPopKind::kPopRet) {
+    extra_dests = 2;  // x2 and next_pc.
+  } else if (kind == ZCmpPopKind::kPopRetz) {
+    extra_dests = 3;  // x2, x10, and next_pc.
+  }
+  const int size = inst->DestinationsSize() - extra_dests;
+  // Compute the stack adjustment and load start address in UIntReg width.
+  const UIntReg sp = generic::GetInstructionSource<UIntReg>(inst, 0);
+  const UIntReg spimm6 = generic::GetInstructionSource<UIntReg>(inst, 1);
+  const UIntReg rlist = generic::GetInstructionSource<UIntReg>(inst, 2);
+  const UIntReg sp_adjustment = spimm6 + StackAdjBase<UIntReg>()[rlist];
+  const UIntReg byte_size = static_cast<UIntReg>(sizeof(UIntReg) * size);
+  const UIntReg start_address =
+      static_cast<UIntReg>(sp + sp_adjustment) - byte_size;
+  const uint64_t arch_limit = std::min<uint64_t>(
+      state->max_physical_address(), std::numeric_limits<UIntReg>::max());
+  if (start_address > arch_limit ||
+      (byte_size - 1) > (arch_limit - start_address)) {
+    state->Trap(/*is_interrupt=*/false, start_address,
+                *ExceptionCode::kLoadAccessFault, inst->address(), inst);
+    return;
+  }
+  generic::DataBuffer* db = state->db_factory()->Allocate<UIntReg>(size);
   state->LoadMemory(inst, start_address, db, nullptr, nullptr);
   auto db_span = db->Get<UIntReg>();
+  // The first popped register in rlist is always x1 (ra).
+  const UIntReg target = db_span[0] & ~UIntReg{1};
+  if (kind != ZCmpPopKind::kPop &&
+      state->IsInstructionAddressMisaligned(target)) {
+    db->DecRef();
+    state->Trap(/*is_interrupt=*/false, target,
+                *ExceptionCode::kInstructionAddressMisaligned, inst->address(),
+                inst);
+    return;
+  }
   for (int i = 0; i < size; ++i) {
     RiscVWriteReg<RegType, UIntReg>(inst, i, db_span[i]);
   }
-  // Write to the stack pointer register.
   db->DecRef();
+  // Write to the stack pointer register.
   RiscVWriteReg<RegType, UIntReg>(inst, size, sp + sp_adjustment);
+  if (kind == ZCmpPopKind::kPopRetz) {
+    RiscVWriteReg<RegType, UIntReg>(inst, size + 1, 0);
+  }
+  if (kind != ZCmpPopKind::kPop) {
+    const int pc_dest_idx =
+        (kind == ZCmpPopKind::kPopRetz) ? size + 2 : size + 1;
+    auto* target_db = inst->Destination(pc_dest_idx)->AllocateDataBuffer();
+    target_db->SetSubmit<UIntReg>(0, target);
+    state->set_branch(true);
+  }
 }
 
-}  // namespace
-
-void RiscVZCmpPop(const Instruction* inst) {
-  // Size is the number of registers to pop.
-  int size = inst->DestinationsSize() - 1;
-  RiscVZCmpPopHelper(inst, size);
-}
-
-void RiscVZCmpPopRet(const Instruction* inst) {
-  // Size is the number of registers to pop.
-  int size = inst->DestinationsSize() - 2;  // x2 and next_pc.
-  RiscVZCmpPopHelper(inst, size);
-  // Now perform the return.
-  UIntReg target = generic::GetInstructionSource<UIntReg>(inst, 3);
-  auto* db = inst->Destination(size + 1)->AllocateDataBuffer();
-  db->SetSubmit<UIntReg>(0, target);
-  auto* state = static_cast<RiscVState*>(inst->state());
-  state->set_branch(true);
-}
-
-void RiscVZCmpPopRetz(const Instruction* inst) {
-  // Size is the number of registers to pop.
-  int size = inst->DestinationsSize() - 3;  // x2, x10, and next_pc.
-  RiscVZCmpPopHelper(inst, size);
-  // Now clear a0.
-  RiscVWriteReg<RegType, UIntReg>(inst, size + 1, 0);
-  // Now perform the return.
-  UIntReg target = generic::GetInstructionSource<UIntReg>(inst, 3);
-  auto* db = inst->Destination(size + 2)->AllocateDataBuffer();
-  db->SetSubmit<UIntReg>(0, target);
-  auto* state = static_cast<RiscVState*>(inst->state());
-  state->set_branch(true);
-}
-
-void RiscVZCmpMvTwoRegs(const Instruction* inst) {
+template <typename RegType>
+void ZCmpMvTwoRegs(const Instruction* inst) {
+  using UIntReg =
+      typename std::make_unsigned<typename RegType::ValueType>::type;
   RiscVWriteReg<RegType, UIntReg>(
       inst, 0, generic::GetInstructionSource<UIntReg>(inst, 0));
   RiscVWriteReg<RegType, UIntReg>(
       inst, 1, generic::GetInstructionSource<UIntReg>(inst, 1));
 }
 
-// Zcmt instructions.
-namespace {
-
-void RiscVZCmtJtHelper(const Instruction* inst, int dest_index) {
-  int index = generic::GetInstructionSource<UIntReg>(inst, 0);
+// Loads the jump-table entry and updates next_pc. Returns false without
+// mutating architectural state if a trap is taken.
+template <typename RegType>
+bool ZCmtJtHelper(const Instruction* inst) {
+  using UIntReg =
+      typename std::make_unsigned<typename RegType::ValueType>::type;
+  const UIntReg index = generic::GetInstructionSource<UIntReg>(inst, 0);
   auto* state = static_cast<RiscVState*>(inst->state());
-  auto jvt_value = state->jvt()->AsUint64();
-  auto mode = jvt_value & 0x3f;
-  if (mode != 0) {
+  const uint64_t jvt_value = state->jvt()->AsUint64();
+  if ((jvt_value & 0x3f) != 0) {
     state->Trap(/*is_interrupt=*/false, 0, *ExceptionCode::kIllegalInstruction,
                 inst->address(), inst);
-    return;
+    return false;
   }
-  // Load target address from the jump table.
-  UIntReg entry_address = (jvt_value & ~0x3f) + (index * sizeof(UIntReg));
-  auto* db = state->db_factory()->Allocate<UIntReg>(1);
+  const UIntReg entry_address =
+      static_cast<UIntReg>(jvt_value & ~uint64_t{0x3f}) +
+      static_cast<UIntReg>(index * sizeof(UIntReg));
+  const uint64_t arch_limit = std::min<uint64_t>(
+      state->max_physical_address(), std::numeric_limits<UIntReg>::max());
+  if (entry_address > arch_limit ||
+      (sizeof(UIntReg) - 1) > (arch_limit - entry_address)) {
+    state->Trap(/*is_interrupt=*/false, entry_address,
+                *ExceptionCode::kInstructionAccessFault, inst->address(), inst);
+    return false;
+  }
+  generic::DataBuffer* db = state->db_factory()->Allocate<UIntReg>(1);
   state->LoadMemory(inst, entry_address, db, nullptr, nullptr);
-  UIntReg target_address = db->Get<UIntReg>(0);
+  const UIntReg target_address = db->Get<UIntReg>(0) & ~UIntReg{1};
   db->DecRef();
+  if (state->IsInstructionAddressMisaligned(target_address)) {
+    state->Trap(/*is_interrupt=*/false, target_address,
+                *ExceptionCode::kInstructionAddressMisaligned, inst->address(),
+                inst);
+    return false;
+  }
   // Write the target address to the next pc operand.
   auto* target_db = inst->Destination(0)->AllocateDataBuffer();
   target_db->SetSubmit<UIntReg>(0, target_address);
   state->set_branch(true);
+  return true;
+}
+
+template <typename RegType>
+void ZCmtJalt(const Instruction* inst) {
+  using UIntReg =
+      typename std::make_unsigned<typename RegType::ValueType>::type;
+  if (!ZCmtJtHelper<RegType>(inst)) return;
+  // Write the return address to the x1 (ra) operand.
+  RiscVWriteReg<RegType, UIntReg>(inst, 1, inst->address() + inst->size());
 }
 
 }  // namespace
 
-void RiscVZCmtJt(const Instruction* inst) { RiscVZCmtJtHelper(inst, 0); }
+namespace RV32 {
 
-void RiscVZCmtJalt(const Instruction* inst) {
-  RiscVZCmtJtHelper(inst, 1);
-  // Write the return address to the x1 (ra) operand.
-  RiscVWriteReg<RegType, UIntReg>(inst, 1, inst->address() + inst->size());
+// Zcmp instructions.
+void RiscVZCmpPush(const Instruction* inst) { ZCmpPush<RV32Register>(inst); }
+
+void RiscVZCmpPop(const Instruction* inst) {
+  ZCmpPop<RV32Register>(inst, ZCmpPopKind::kPop);
 }
+
+void RiscVZCmpPopRet(const Instruction* inst) {
+  ZCmpPop<RV32Register>(inst, ZCmpPopKind::kPopRet);
+}
+
+void RiscVZCmpPopRetz(const Instruction* inst) {
+  ZCmpPop<RV32Register>(inst, ZCmpPopKind::kPopRetz);
+}
+
+void RiscVZCmpMvTwoRegs(const Instruction* inst) {
+  ZCmpMvTwoRegs<RV32Register>(inst);
+}
+
+// Zcmt instructions.
+void RiscVZCmtJt(const Instruction* inst) { ZCmtJtHelper<RV32Register>(inst); }
+
+void RiscVZCmtJalt(const Instruction* inst) { ZCmtJalt<RV32Register>(inst); }
 
 }  // namespace RV32
 
 namespace RV64 {
 
-namespace {
-
-constexpr int kStackAdjBase[] = {
-    0, 0, 0, 0, 16, 16, 32, 32, 48, 48, 64, 64, 80, 80, 96, 112,
-};
-
-}  // namespace
-
-using RegType = ::mpact::sim::riscv::RV64Register;
-using UIntReg = typename std::make_unsigned<typename RegType::ValueType>::type;
-using IntReg = typename std::make_signed<UIntReg>::type;
-
 // Zcmp instructions.
-void RiscVZCmpPush(const Instruction* inst) {
-  RiscVState* state = static_cast<RiscVState*>(inst->state());
-  int num_regs = inst->SourcesSize() - 3;
-  auto* db = state->db_factory()->Allocate<UIntReg>(num_regs);
-  auto db_span = db->Get<UIntReg>();
-  // Get the register values and put them in the data buffer.
-  for (int i = 0; i < num_regs; ++i) {
-    auto value = generic::GetInstructionSource<UIntReg>(inst, i + 3);
-    db_span[i] = value;
-  }
-  // Store the data buffer to memory.
-  auto sp = generic::GetInstructionSource<UIntReg>(inst, 0);
-  state->StoreMemory(inst, sp - sizeof(UIntReg) * num_regs, db);
-  db->DecRef();
-  // Compute the stack adjustment.
-  auto spimm6 = generic::GetInstructionSource<UIntReg>(inst, 1);
-  auto rlist = generic::GetInstructionSource<UIntReg>(inst, 2);
-  auto sp_adjustment = spimm6 + kStackAdjBase[rlist];
-  // Compute the new stack pointer.
-  sp -= sp_adjustment;
-  RiscVWriteReg<RegType, UIntReg>(inst, 0, sp);
-}
-
-namespace {
-
-// This helper pops the number of registers specified into the appropriate
-// destination operands, and then adjusts the stack pointer.
-void RiscVZCmpPopHelper(const Instruction* inst, int size) {
-  RiscVState* state = static_cast<RiscVState*>(inst->state());
-  // Compute the stack adjustment.
-  auto spimm6 = generic::GetInstructionSource<UIntReg>(inst, 1);
-  auto rlist = generic::GetInstructionSource<UIntReg>(inst, 2);
-  auto sp_adjustment = spimm6 + kStackAdjBase[rlist];
-  auto* db = state->db_factory()->Allocate<UIntReg>(size);
-  // Load registers from the stack.
-  auto sp = generic::GetInstructionSource<UIntReg>(inst, 0);
-  // Start address = sp + sp_adjustment - sizeof(UIntReg) * size;
-  uint64_t start_address = sp + sp_adjustment - sizeof(UIntReg) * size;
-  state->LoadMemory(inst, start_address, db, nullptr, nullptr);
-  auto db_span = db->Get<UIntReg>();
-  for (int i = 0; i < size; ++i) {
-    RiscVWriteReg<RegType, UIntReg>(inst, i, db_span[i]);
-  }
-  // Write to the stack pointer register.
-  db->DecRef();
-  RiscVWriteReg<RegType, UIntReg>(inst, size, sp + sp_adjustment);
-}
-
-}  // namespace
+void RiscVZCmpPush(const Instruction* inst) { ZCmpPush<RV64Register>(inst); }
 
 void RiscVZCmpPop(const Instruction* inst) {
-  // Size is the number of registers to pop.
-  int size = inst->DestinationsSize() - 1;
-  RiscVZCmpPopHelper(inst, size);
+  ZCmpPop<RV64Register>(inst, ZCmpPopKind::kPop);
 }
 
 void RiscVZCmpPopRet(const Instruction* inst) {
-  // Size is the number of registers to pop.
-  int size = inst->DestinationsSize() - 2;  // x2 and next_pc.
-  RiscVZCmpPopHelper(inst, size);
-  // Now perform the return.
-  UIntReg target = generic::GetInstructionSource<UIntReg>(inst, 3);
-  auto* db = inst->Destination(size + 1)->AllocateDataBuffer();
-  db->SetSubmit<UIntReg>(0, target);
-  auto* state = static_cast<RiscVState*>(inst->state());
-  state->set_branch(true);
+  ZCmpPop<RV64Register>(inst, ZCmpPopKind::kPopRet);
 }
 
 void RiscVZCmpPopRetz(const Instruction* inst) {
-  // Size is the number of registers to pop.
-  int size = inst->DestinationsSize() - 3;  // x2, x10, and next_pc.
-  RiscVZCmpPopHelper(inst, size);
-  // Now clear a0.
-  RiscVWriteReg<RegType, UIntReg>(inst, size + 1, 0);
-  // Now perform the return.
-  UIntReg target = generic::GetInstructionSource<UIntReg>(inst, 3);
-  auto* db = inst->Destination(size + 2)->AllocateDataBuffer();
-  db->SetSubmit<UIntReg>(0, target);
-  auto* state = static_cast<RiscVState*>(inst->state());
-  state->set_branch(true);
+  ZCmpPop<RV64Register>(inst, ZCmpPopKind::kPopRetz);
 }
 
 void RiscVZCmpMvTwoRegs(const Instruction* inst) {
-  RiscVWriteReg<RegType, UIntReg>(
-      inst, 0, generic::GetInstructionSource<UIntReg>(inst, 0));
-  RiscVWriteReg<RegType, UIntReg>(
-      inst, 1, generic::GetInstructionSource<UIntReg>(inst, 1));
+  ZCmpMvTwoRegs<RV64Register>(inst);
 }
 
 // Zcmt instructions.
-namespace {
+void RiscVZCmtJt(const Instruction* inst) { ZCmtJtHelper<RV64Register>(inst); }
 
-void RiscVZCmtJtHelper(const Instruction* inst, int dest_index) {
-  int index = generic::GetInstructionSource<UIntReg>(inst, 0);
-  auto* state = static_cast<RiscVState*>(inst->state());
-  auto jvt_value = state->jvt()->AsUint64();
-  auto mode = jvt_value & 0x3f;
-  if (mode != 0) {
-    state->Trap(/*is_interrupt=*/false, 0, *ExceptionCode::kIllegalInstruction,
-                inst->address(), inst);
-    return;
-  }
-  // Load target address from the jump table.
-  UIntReg entry_address = (jvt_value & ~0x3f) + (index * sizeof(UIntReg));
-  auto* db = state->db_factory()->Allocate<UIntReg>(1);
-  state->LoadMemory(inst, entry_address, db, nullptr, nullptr);
-  UIntReg target_address = db->Get<UIntReg>(0);
-  db->DecRef();
-  // Write the target address to the next pc operand.
-  auto* target_db = inst->Destination(0)->AllocateDataBuffer();
-  target_db->SetSubmit<UIntReg>(0, target_address);
-  state->set_branch(true);
-}
-
-}  // namespace
-
-void RiscVZCmtJt(const Instruction* inst) { RiscVZCmtJtHelper(inst, 0); }
-
-void RiscVZCmtJalt(const Instruction* inst) {
-  RiscVZCmtJtHelper(inst, 1);
-  // Write the return address to the x1 (ra) operand.
-  RiscVWriteReg<RegType, UIntReg>(inst, 1, inst->address() + inst->size());
-}
+void RiscVZCmtJalt(const Instruction* inst) { ZCmtJalt<RV64Register>(inst); }
 
 }  // namespace RV64
 

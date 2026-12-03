@@ -21,7 +21,6 @@
 #include "mpact/sim/generic/instruction.h"
 #include "mpact/sim/generic/type_helpers.h"
 #include "mpact/sim/util/memory/memory_interface.h"
-#include "riscv/riscv_csr.h"
 #include "riscv/riscv_state.h"
 
 #ifndef THIRD_PARTY_MPACT_RISCV_RISCV_GENERIC_DECODER_H_
@@ -39,15 +38,6 @@ class RiscVGenericDecoder {
   RiscVGenericDecoder(State* state, util::MemoryInterface* memory,
                       Encoding* encoding, Isa* isa)
       : state_(state), memory_(memory), encoding_(encoding), isa_(isa) {
-    auto res =
-        state_->csr_set()->GetCsr(static_cast<uint64_t>(RiscVCsrEnum::kMIsa));
-    if (res.ok()) {
-      isa_csr_ = res.value();
-    } else {
-      isa_csr_ = nullptr;
-      LOG(FATAL) << "Failed to get misa CSR: " << res.status();
-    }
-
     // Need a data buffer to load instructions from memory. Allocate a single
     // buffer that can be reused for each instruction word.
     inst_db_ = state_->db_factory()->Allocate<uint32_t>(1);
@@ -80,42 +70,23 @@ class RiscVGenericDecoder {
   // Check that the address is valid. If not, return an instruction object that
   // will raise an exception.
   absl::Status CheckAddress(uint64_t address, Instruction*& inst) {
-    if (isa_csr_ == nullptr) {
-      return absl::InvalidArgumentError("MISA CSR is null");
-    }
     if (inst != nullptr) {
       return absl::InvalidArgumentError("Instruction is not null");
     }
     // First check that the address is aligned properly. If not, create and
     // return an instruction object that will raise an exception.
-    if (address & 0x1) {
+    if (state_->IsInstructionAddressMisaligned(address)) {
       inst = new generic::Instruction(0, state_);
       inst->set_size(1);
       inst->SetDisassemblyString("Misaligned instruction address");
       inst->set_opcode(*OpcodeEnum::kNone);
       inst->set_address(address);
       inst->set_semantic_function([this](generic::Instruction* inst) {
-        state_->Trap(/*is_interrupt*/ false, inst->address(),
+        const uint64_t epc_mask =
+            ~(state_->ialign_bits() == 16 ? 0x1ULL : 0x3ULL);
+        state_->Trap(/*is_interrupt=*/false, inst->address(),
                      *ExceptionCode::kInstructionAddressMisaligned,
-                     inst->address() ^ 0x1, inst);
-      });
-      return absl::OkStatus();
-    }
-
-    // If the C extension is not supported and the address is not 4 byte
-    // aligned, return an instruction that will raise an exception.
-    if (((isa_csr_->GetUint64() &
-          static_cast<uint64_t>(IsaExtensions::kCompressed)) == 0) &&
-        (address & 0x3)) {
-      inst = new generic::Instruction(0, state_);
-      inst->set_size(1);
-      inst->SetDisassemblyString("Misaligned instruction address");
-      inst->set_opcode(*OpcodeEnum::kNone);
-      inst->set_address(address);
-      inst->set_semantic_function([this](generic::Instruction* inst) {
-        state_->Trap(/*is_interrupt*/ false, inst->address(),
-                     *ExceptionCode::kInstructionAddressMisaligned,
-                     inst->address() & ~0x3, inst);
+                     inst->address() & epc_mask, inst);
       });
       return absl::OkStatus();
     }
@@ -144,7 +115,6 @@ class RiscVGenericDecoder {
   Encoding* encoding_;
   Isa* isa_;
   generic::DataBuffer* inst_db_;
-  RiscVCsrInterface* isa_csr_;
 };
 
 }  // namespace mpact::sim::riscv

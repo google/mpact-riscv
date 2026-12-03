@@ -54,6 +54,9 @@ exports_files([
     "riscv_format32.bin_fmt",
     "riscv_vector.bin_fmt",
     "riscv_vector.isa",
+    "riscv_zc.bin_fmt",
+    "riscv_zc.isa",
+    "riscv_zc64_decoder.bin_fmt",
 ])
 
 config_setting(
@@ -319,6 +322,7 @@ cc_library(
         "@mpact-sim//mpact/sim/generic:arch_state",
         "@mpact-sim//mpact/sim/generic:core",
         "@mpact-sim//mpact/sim/generic:instruction",
+        "@mpact-sim//mpact/sim/generic:type_helpers",
     ],
 )
 
@@ -1646,6 +1650,35 @@ cc_library(
         ":riscv_state",
         "@abseil-cpp//absl/strings",
         "@mpact-sim//mpact/sim/generic:core",
+        "@mpact-sim//mpact/sim/generic:type_helpers",
+    ],
+)
+
+mpact_isa_decoder(
+    name = "riscv_zc64_isa",
+    src = "riscv_zc.isa",
+    includes = [],
+    isa_name = "RiscVZce64",
+    prefix = "riscv_zc64",
+    deps = [
+        ":riscv_bitmanip_instructions",
+        ":riscv_g",
+        ":rvm23_instructions",
+        "@abseil-cpp//absl/functional:bind_front",
+    ],
+)
+
+mpact_bin_fmt_decoder(
+    name = "riscv_zc64_bin_fmt",
+    src = "riscv_zc64_decoder.bin_fmt",
+    decoder_name = "RiscVZce64",
+    includes = [
+        "riscv_format16.bin_fmt",
+        "riscv_zc.bin_fmt",
+    ],
+    prefix = "riscv_zc64",
+    deps = [
+        ":riscv_zc64_isa",
     ],
 )
 

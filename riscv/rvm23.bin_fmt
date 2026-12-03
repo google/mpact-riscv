@@ -42,6 +42,7 @@ decoder RVM23 {
     RiscVZcmop,
     RiscVCZihintntl,
     RiscVCZca,
+    RiscVCZca32Hints,
     RiscVCZcf,
     RiscVCZcb32,
     RiscVCZcmp,

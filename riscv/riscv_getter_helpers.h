@@ -46,7 +46,8 @@ using DestOpGetterMap =
     absl::flat_hash_map<int,
                         absl::AnyInvocable<DestinationOperandInterface*(int)>>;
 using ListDestOpGetterMap = absl::flat_hash_map<
-    int, absl::AnyInvocable<std::vector<DestinationOperandInterface*>(int)>>;
+    int, absl::AnyInvocable<std::vector<DestinationOperandInterface*>(
+             const std::vector<int>&)>>;
 using SimpleResourceGetterMap =
     absl::flat_hash_map<int, absl::AnyInvocable<generic::SimpleResource*()>>;
 using ComplexResourceGetterMap = absl::flat_hash_map<

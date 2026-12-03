@@ -212,6 +212,15 @@ enum class RiscVXlen : uint64_t {
   RVUnknown = 4,
 };
 
+// Instruction address alignment (IALIGN) policy, per the RISC-V Unprivileged
+// Specification. `k16Bit` and `k32Bit` override `misa.C` with a fixed IALIGN
+// width in bits.
+enum class RiscVIalign {
+  kAuto = 0,    // Derive IALIGN from `misa.C` (16-bit if set, else 32-bit).
+  k16Bit = 16,  // Force 16-bit IALIGN (2-byte PC alignment, e.g., Zca/Zce).
+  k32Bit = 32,  // Force 32-bit IALIGN (4-byte PC alignment).
+};
+
 // Forward declare a template function defined in the .cc file.
 template <typename T>
 void CreateCsrs(RiscVState*, std::vector<RiscVCsrInterface*>&);
@@ -393,6 +402,19 @@ class RiscVState : public ArchState {
   void set_branch(bool value) { branch_ = value; }
   bool branch() const { return branch_; }
 
+  void set_ialign(RiscVIalign ialign) { ialign_ = ialign; }
+  [[nodiscard]] int ialign_bits() const {
+    if (ialign_ != RiscVIalign::kAuto) return static_cast<int>(ialign_);
+    const bool has_c =
+        (misa_ != nullptr) &&
+        ((misa_->GetUint64() &
+          static_cast<uint64_t>(IsaExtensions::kCompressed)) != 0);
+    return has_c ? 16 : 32;
+  }
+  [[nodiscard]] bool IsInstructionAddressMisaligned(uint64_t address) const {
+    return (address & (ialign_bits() == 16 ? 0x1ULL : 0x3ULL)) != 0;
+  }
+
   // Getters for select CSRs.
   RiscVMStatus* mstatus() const { return mstatus_; }
   RiscVMIsa* misa() const { return misa_; }
@@ -449,6 +471,7 @@ class RiscVState : public ArchState {
   PrivilegeMode privilege_mode_ = PrivilegeMode::kMachine;
   // Flag set on branch instructions.
   bool branch_ = false;
+  RiscVIalign ialign_ = RiscVIalign::kAuto;
 
   // Handles to frequently used CSRs.
   RiscVMIsa* misa_ = nullptr;

@@ -62,12 +62,12 @@ instruction group RiscVZimop[32] : Inst32Format {
 
 
 instruction group RiscVZcmop[16] : Inst16Format {
-  c_mop_1:  CMopType : func4 == 0b0110, num == 1, rd == 0, op == 0b01;
-  c_mop_3:  CMopType : func4 == 0b0110, num == 3, rd == 0, op == 0b01;
-  c_mop_5:  CMopType : func4 == 0b0110, num == 5, rd == 0, op == 0b01;
-  c_mop_7:  CMopType : func4 == 0b0110, num == 7, rd == 0, op == 0b01;
-  c_mop_9:  CMopType : func4 == 0b0110, num == 9, rd == 0, op == 0b01;
-  c_mop_11: CMopType : func4 == 0b0110, num == 11, rd == 0, op == 0b01;
-  c_mop_13: CMopType : func4 == 0b0110, num == 13, rd == 0, op == 0b01;
-  c_mop_15: CMopType : func4 == 0b0110, num == 15, rd == 0, op == 0b01;
+  c_mop_1:  CMopType : func4 == 0b0110, num == 1, zero5 == 0, op == 0b01;
+  c_mop_3:  CMopType : func4 == 0b0110, num == 3, zero5 == 0, op == 0b01;
+  c_mop_5:  CMopType : func4 == 0b0110, num == 5, zero5 == 0, op == 0b01;
+  c_mop_7:  CMopType : func4 == 0b0110, num == 7, zero5 == 0, op == 0b01;
+  c_mop_9:  CMopType : func4 == 0b0110, num == 9, zero5 == 0, op == 0b01;
+  c_mop_11: CMopType : func4 == 0b0110, num == 11, zero5 == 0, op == 0b01;
+  c_mop_13: CMopType : func4 == 0b0110, num == 13, zero5 == 0, op == 0b01;
+  c_mop_15: CMopType : func4 == 0b0110, num == 15, zero5 == 0, op == 0b01;
 }

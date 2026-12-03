@@ -23,6 +23,7 @@
 #include "googletest/include/gtest/gtest.h"
 #include "mpact/sim/generic/immediate_operand.h"
 #include "mpact/sim/generic/instruction.h"
+#include "mpact/sim/generic/type_helpers.h"
 #include "mpact/sim/util/memory/flat_demand_memory.h"
 #include "riscv/riscv_register.h"
 #include "riscv/riscv_state.h"
@@ -35,6 +36,9 @@ namespace {
 
 using ::mpact::sim::generic::ImmediateOperand;
 using ::mpact::sim::generic::Instruction;
+using ::mpact::sim::generic::operator*;  // NOLINT: clang-tidy false positive.
+using ::mpact::sim::riscv::ExceptionCode;
+using ::mpact::sim::riscv::RiscVIalign;
 using ::mpact::sim::riscv::RiscVState;
 using ::mpact::sim::riscv::RiscVXlen;
 using ::mpact::sim::riscv::RV64Register;
@@ -80,6 +84,16 @@ class RV64ZcInstructionTest : public testing::Test {
     }
     state_->StoreMemory(nullptr, 0x4000, db);
     db->DecRef();
+    state_->set_on_trap([this](bool is_interrupt, uint64_t trap_value,
+                               uint64_t exception_code, uint64_t epc,
+                               const Instruction* /*inst*/) {
+      trap_taken_ = true;
+      trap_is_interrupt_ = is_interrupt;
+      trap_value_ = trap_value;
+      trap_code_ = exception_code;
+      trap_epc_ = epc;
+      return true;
+    });
   }
 
   ~RV64ZcInstructionTest() override {
@@ -182,9 +196,22 @@ class RV64ZcInstructionTest : public testing::Test {
     db->DecRef();
   }
 
+  void ResetTrap() {
+    trap_taken_ = false;
+    trap_is_interrupt_ = false;
+    trap_value_ = 0;
+    trap_code_ = 0;
+    trap_epc_ = 0;
+  }
+
   FlatDemandMemory* memory_;
   RiscVState* state_;
   Instruction* instruction_;
+  bool trap_taken_ = false;
+  bool trap_is_interrupt_ = false;
+  uint64_t trap_value_ = 0;
+  uint64_t trap_code_ = 0;
+  uint64_t trap_epc_ = 0;
 };
 
 constexpr int kNumReg[] = {0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13};
@@ -331,8 +358,7 @@ TEST_F(RV64ZcInstructionTest, RV64ZCmpPopRet) {
       AppendRegisterOperands({}, GetRlistRegisters(rlist));
       // Use x30 and x31 in place of spimm6 and rlist. This allows us to modify
       // the values.
-      AppendRegisterOperands({kX2, kX30, kX31, kX1},
-                             {kX2, RiscVState::kPcName});
+      AppendRegisterOperands({kX2, kX30, kX31}, {kX2, RiscVState::kPcName});
       // Set the registers to the values we want.
       SetRegisterValues<uint64_t>(
           {{kX2, kMemAddress}, {kX30, spimm6}, {kX31, rlist}});
@@ -357,7 +383,7 @@ TEST_F(RV64ZcInstructionTest, RV64ZCmpPopRet) {
       auto adjusted_sp = kMemAddress + kStackAdjBase[rlist] + spimm6;
       auto db_span = db->Get<uint64_t>();
       for (int i = 0; i < 13; ++i) {
-        db_span[i] = i + 1;
+        db_span[i] = 0x1001 + i;
       }
       state_->StoreMemory(instruction_,
                           adjusted_sp - sizeof(uint64_t) * kNumReg[rlist], db);
@@ -369,7 +395,7 @@ TEST_F(RV64ZcInstructionTest, RV64ZCmpPopRet) {
       for (int i = 0; i < 13; ++i) {
         uint64_t value = GetRegisterValue<uint64_t>(kRegMap[i]);
         if (i < kNumReg[rlist]) {
-          EXPECT_EQ(value, i + 1)
+          EXPECT_EQ(value, 0x1001 + i)
               << "i: " << i << " rlist:" << rlist << " spimm6:" << spimm6;
         } else {
           EXPECT_EQ(value, 0)
@@ -382,8 +408,9 @@ TEST_F(RV64ZcInstructionTest, RV64ZCmpPopRet) {
       // Verify that x10 is unchanged.
       EXPECT_EQ(GetRegisterValue<uint64_t>(kX10), 0xdeadbeef)
           << "rlist: " << rlist << " spimm6: " << spimm6;
-      // Verify that the PC is set to ra (X1), i.e., 1.
-      EXPECT_EQ(GetRegisterValue<uint64_t>(RiscVState::kPcName), 1);
+      // Verify that the PC is set to ra (X1) with bit 0 cleared (0x1000).
+      EXPECT_EQ(GetRegisterValue<uint64_t>(RiscVState::kPcName), 0x1000);
+      EXPECT_FALSE(trap_taken_);
       // Clear the instruction.
       ResetInstruction();
     }
@@ -400,7 +427,7 @@ TEST_F(RV64ZcInstructionTest, RV64ZCmpPopRetz) {
       AppendRegisterOperands({}, GetRlistRegisters(rlist));
       // Use x30 and x31 in place of spimm6 and rlist. This allows us to modify
       // the values.
-      AppendRegisterOperands({kX2, kX30, kX31, kX1},
+      AppendRegisterOperands({kX2, kX30, kX31},
                              {kX2, kX10, RiscVState::kPcName});
       // Set the registers to the values we want.
       SetRegisterValues<uint64_t>(
@@ -426,7 +453,7 @@ TEST_F(RV64ZcInstructionTest, RV64ZCmpPopRetz) {
       auto adjusted_sp = kMemAddress + kStackAdjBase[rlist] + spimm6;
       auto db_span = db->Get<uint64_t>();
       for (int i = 0; i < 13; ++i) {
-        db_span[i] = i + 1;
+        db_span[i] = 0x1001 + i;
       }
       state_->StoreMemory(instruction_,
                           adjusted_sp - sizeof(uint64_t) * kNumReg[rlist], db);
@@ -438,7 +465,7 @@ TEST_F(RV64ZcInstructionTest, RV64ZCmpPopRetz) {
       for (int i = 0; i < 13; ++i) {
         uint64_t value = GetRegisterValue<uint64_t>(kRegMap[i]);
         if (i < kNumReg[rlist]) {
-          EXPECT_EQ(value, i + 1)
+          EXPECT_EQ(value, 0x1001 + i)
               << "i: " << i << " rlist:" << rlist << " spimm6:" << spimm6;
         } else {
           EXPECT_EQ(value, 0)
@@ -451,8 +478,9 @@ TEST_F(RV64ZcInstructionTest, RV64ZCmpPopRetz) {
       // Verify that x10 is zeroed.
       EXPECT_EQ(GetRegisterValue<uint64_t>(kX10), 0x0)
           << "rlist: " << rlist << " spimm6: " << spimm6;
-      // Verify that the PC is set to ra (X1), i.e., 1.
-      EXPECT_EQ(GetRegisterValue<uint64_t>(RiscVState::kPcName), 1);
+      // Verify that the PC is set to ra (X1) with bit 0 cleared (0x1000).
+      EXPECT_EQ(GetRegisterValue<uint64_t>(RiscVState::kPcName), 0x1000);
+      EXPECT_FALSE(trap_taken_);
       // Clear the instruction.
       ResetInstruction();
     }
@@ -498,6 +526,178 @@ TEST_F(RV64ZcInstructionTest, RV64ZCmtJalt) {
     EXPECT_EQ(GetRegisterValue<uint64_t>(kX1),
               instruction_->address() + instruction_->size());
   }
+}
+
+TEST_F(RV64ZcInstructionTest,
+       RV64ZCmpPopRetzMisalignedTrapsAtomicallyUnderIalign32) {
+  auto* db = state_->db_factory()->Allocate<uint64_t>(1);
+  db->Set<uint64_t>(0, 0x1003);
+  // rlist=4 pops 1 register (ra) with 16-byte stack adjustment -> 0x1008.
+  state_->StoreMemory(instruction_, 0x1008, db);
+  db->DecRef();
+
+  AppendRegisterOperands({}, GetRlistRegisters(4));
+  AppendRegisterOperands({kX2, kX30, kX31}, {kX2, kX10, RiscVState::kPcName});
+  SetSemanticFunction(&::mpact::sim::riscv::RV64::RiscVZCmpPopRetz);
+
+  state_->set_ialign(RiscVIalign::k32Bit);
+  SetRegisterValues<uint64_t>({{kX1, 0xaaa0},
+                               {kX2, kMemAddress},
+                               {kX10, 0xdeadbeef},
+                               {kX30, 0},
+                               {kX31, 4},
+                               {RiscVState::kPcName, kInstAddress}});
+  ResetTrap();
+  instruction_->Execute(nullptr);
+  EXPECT_TRUE(trap_taken_);
+  EXPECT_EQ(trap_code_, *ExceptionCode::kInstructionAddressMisaligned);
+  EXPECT_EQ(trap_value_, 0x1002);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX1), 0xaaa0);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX2), 0x1000);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX10), 0xdeadbeef);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(RiscVState::kPcName), 0x2468);
+}
+
+TEST_F(RV64ZcInstructionTest,
+       RV64ZCmpPopRetzClearsTargetLsbAndCommitsUnderIalign16) {
+  auto* db = state_->db_factory()->Allocate<uint64_t>(1);
+  db->Set<uint64_t>(0, 0x1003);
+  state_->StoreMemory(instruction_, 0x1008, db);
+  db->DecRef();
+
+  AppendRegisterOperands({}, GetRlistRegisters(4));
+  AppendRegisterOperands({kX2, kX30, kX31}, {kX2, kX10, RiscVState::kPcName});
+  SetSemanticFunction(&::mpact::sim::riscv::RV64::RiscVZCmpPopRetz);
+
+  state_->set_ialign(RiscVIalign::k16Bit);
+  SetRegisterValues<uint64_t>({{kX1, 0xaaa0},
+                               {kX2, kMemAddress},
+                               {kX10, 0xdeadbeef},
+                               {kX30, 0},
+                               {kX31, 4},
+                               {RiscVState::kPcName, kInstAddress}});
+  ResetTrap();
+  instruction_->Execute(nullptr);
+  EXPECT_FALSE(trap_taken_);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX1), 0x1003);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX2), 0x1010);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX10), 0);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(RiscVState::kPcName), 0x1002);
+}
+
+TEST_F(RV64ZcInstructionTest,
+       RV64ZCmpPushStraddlingMaxPhysicalAddressTrapsAtomically) {
+  state_->set_max_physical_address(0x1007);
+
+  // sp=0x1010 with 2 registers (16 bytes) starts at 0x1000 and straddles
+  // max_physical_address (0x1007).
+  AppendRegisterOperands({kX2, kX30, kX31}, {kX2});
+  AppendRegisterOperands(GetRlistRegisters(5), {});
+  SetSemanticFunction(&::mpact::sim::riscv::RV64::RiscVZCmpPush);
+  SetRegisterValues<uint64_t>(
+      {{kX2, 0x1010}, {kX30, 0}, {kX31, 5}, {kX1, 0x11}, {kX8, 0x22}});
+  ResetTrap();
+  instruction_->Execute(nullptr);
+  EXPECT_TRUE(trap_taken_);
+  EXPECT_EQ(trap_code_, *ExceptionCode::kStoreAccessFault);
+  EXPECT_EQ(trap_value_, 0x1000);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX2), 0x1010);
+}
+
+TEST_F(RV64ZcInstructionTest,
+       RV64ZCmpPopRetzExceedingMaxPhysicalAddressTrapsAtomically) {
+  state_->set_max_physical_address(0x1007);
+
+  AppendRegisterOperands({}, GetRlistRegisters(4));
+  AppendRegisterOperands({kX2, kX30, kX31}, {kX2, kX10, RiscVState::kPcName});
+  SetSemanticFunction(&::mpact::sim::riscv::RV64::RiscVZCmpPopRetz);
+  SetRegisterValues<uint64_t>({{kX1, 0x5555},
+                               {kX2, 0x1000},
+                               {kX10, 0xdeadbeef},
+                               {kX30, 0},
+                               {kX31, 4},
+                               {RiscVState::kPcName, kInstAddress}});
+  ResetTrap();
+  instruction_->Execute(nullptr);
+  EXPECT_TRUE(trap_taken_);
+  EXPECT_EQ(trap_code_, *ExceptionCode::kLoadAccessFault);
+  EXPECT_EQ(trap_value_, 0x1008);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX1), 0x5555);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX2), 0x1000);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX10), 0xdeadbeef);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(RiscVState::kPcName), 0x2468);
+}
+
+TEST_F(RV64ZcInstructionTest, RV64ZCmtJaltClearsTargetLsbUnderIalign16) {
+  instruction_->set_size(2);
+  // Entry 32 is at 0x4000 + 32 * 8 == 0x4100.
+  auto* db = state_->db_factory()->Allocate<uint64_t>(1);
+  db->Set<uint64_t>(0, 0x8003);
+  state_->StoreMemory(nullptr, 0x4100, db);
+  db->DecRef();
+
+  AppendRegisterOperands({kX10}, {RiscVState::kPcName, kX1});
+  SetSemanticFunction(&::mpact::sim::riscv::RV64::RiscVZCmtJalt);
+  state_->set_ialign(RiscVIalign::k16Bit);
+  SetRegisterValues<uint64_t>(
+      {{kX10, 32}, {kX1, 0}, {RiscVState::kPcName, kInstAddress}});
+  ResetTrap();
+  instruction_->Execute(nullptr);
+  EXPECT_FALSE(trap_taken_);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(RiscVState::kPcName), 0x8002);
+  // kInstAddress (0x2468) + 2-byte compressed size == 0x246a.
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX1), 0x246a);
+}
+
+TEST_F(RV64ZcInstructionTest, RV64ZCmtJaltTwoByteTargetTrapsUnderIalign32) {
+  instruction_->set_size(2);
+  auto* db = state_->db_factory()->Allocate<uint64_t>(1);
+  db->Set<uint64_t>(0, 0x8003);
+  state_->StoreMemory(nullptr, 0x4100, db);
+  db->DecRef();
+
+  AppendRegisterOperands({kX10}, {RiscVState::kPcName, kX1});
+  SetSemanticFunction(&::mpact::sim::riscv::RV64::RiscVZCmtJalt);
+  state_->set_ialign(RiscVIalign::k32Bit);
+  SetRegisterValues<uint64_t>(
+      {{kX10, 32}, {kX1, 0x5555}, {RiscVState::kPcName, kInstAddress}});
+  ResetTrap();
+  instruction_->Execute(nullptr);
+  EXPECT_TRUE(trap_taken_);
+  EXPECT_EQ(trap_code_, *ExceptionCode::kInstructionAddressMisaligned);
+  EXPECT_EQ(trap_value_, 0x8002);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX1), 0x5555);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(RiscVState::kPcName), 0x2468);
+}
+
+TEST_F(RV64ZcInstructionTest, RV64ZCmtJaltNonZeroJvtModeTrapsIllegal) {
+  instruction_->set_size(2);
+  AppendRegisterOperands({kX10}, {RiscVState::kPcName, kX1});
+  SetSemanticFunction(&::mpact::sim::riscv::RV64::RiscVZCmtJalt);
+  state_->jvt()->Set(static_cast<uint64_t>(0x4001));
+  SetRegisterValues<uint64_t>(
+      {{kX10, 32}, {kX1, 0x5555}, {RiscVState::kPcName, kInstAddress}});
+  ResetTrap();
+  instruction_->Execute(nullptr);
+  EXPECT_TRUE(trap_taken_);
+  EXPECT_EQ(trap_code_, *ExceptionCode::kIllegalInstruction);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX1), 0x5555);
+}
+
+TEST_F(RV64ZcInstructionTest,
+       RV64ZCmtJaltExceedingMaxPhysicalAddressTrapsAccessFault) {
+  instruction_->set_size(2);
+  AppendRegisterOperands({kX10}, {RiscVState::kPcName, kX1});
+  SetSemanticFunction(&::mpact::sim::riscv::RV64::RiscVZCmtJalt);
+  state_->set_max_physical_address(0x4000);
+  SetRegisterValues<uint64_t>(
+      {{kX10, 32}, {kX1, 0x5555}, {RiscVState::kPcName, kInstAddress}});
+  ResetTrap();
+  instruction_->Execute(nullptr);
+  EXPECT_TRUE(trap_taken_);
+  EXPECT_EQ(trap_code_, *ExceptionCode::kInstructionAccessFault);
+  EXPECT_EQ(trap_value_, 0x4100);
+  EXPECT_EQ(GetRegisterValue<uint64_t>(kX1), 0x5555);
 }
 
 }  // namespace
