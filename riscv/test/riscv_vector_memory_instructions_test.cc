@@ -58,6 +58,8 @@ using ::mpact::sim::riscv::RV32VectorSourceOperand;
 using ::mpact::sim::riscv::RVVectorRegister;
 using ::mpact::sim::util::FlatDemandMemory;
 using ::std::tuple;
+using ::testing::Each;
+using ::testing::Eq;
 
 // Semantic functions.
 using ::mpact::sim::riscv::VlChild;
@@ -2570,5 +2572,201 @@ TEST_F(RV32VInstructionsTest, VsRegister_VstartGteNumElements) {
   }
   load_db->DecRef();
 }
+
+enum class SegmentStoreKind {
+  kUnitStride,
+  kStrided,
+  kIndexed,
+};
+
+class VsSegmentStoreGuardTest
+    : public RV32VInstructionsTest,
+      public testing::WithParamInterface<SegmentStoreKind> {
+ protected:
+  static constexpr uint32_t kMemorySentinel = 0xA5A5A5A5;
+  static constexpr int kIndexReg = 8;
+  static constexpr int kNumFields = 2;
+  static constexpr int kElementsPerReg =
+      kVectorLengthInBytes / sizeof(uint32_t);
+  static constexpr int kSegmentStrideWords = 4;
+  static constexpr int kSegmentStrideBytes =
+      kSegmentStrideWords * sizeof(uint32_t);
+
+  void SetUpSegmentStore(int data_reg_start, int num_segments) {
+    uint8_t all_ones_mask[kVectorLengthInBytes];
+    std::memset(all_ones_mask, 0xff, sizeof(all_ones_mask));
+    SetVectorRegisterValues<uint8_t>(
+        {{kVmaskName, Span<const uint8_t>(all_ones_mask)}});
+    SetRegisterValues<uint32_t>({{kRs1Name, kDataStoreAddress}});
+    SetRegisterValues<int32_t>({{kRs3Name, kNumFields - 1}});
+
+    for (int reg = data_reg_start; reg < 32; reg++) {
+      int reg_offset = reg - data_reg_start;
+      auto span = vreg_[reg]->data_buffer()->Get<uint32_t>();
+      for (int i = 0; i < kElementsPerReg; i++) {
+        span[i] = static_cast<uint32_t>((reg_offset + 1) * 0x100 + i);
+      }
+    }
+
+    switch (GetParam()) {
+      case SegmentStoreKind::kUnitStride:
+        AppendVectorRegisterOperands({data_reg_start}, {});
+        AppendRegisterOperands({kRs1Name}, {});
+        AppendVectorRegisterOperands({kVmask}, {});
+        AppendRegisterOperands({kRs3Name}, {});
+        SetSemanticFunction(absl::bind_front(&VsSegment, sizeof(uint32_t)));
+        break;
+      case SegmentStoreKind::kStrided:
+        AppendVectorRegisterOperands({data_reg_start}, {});
+        AppendRegisterOperands({kRs1Name, kRs2Name}, {});
+        AppendVectorRegisterOperands({kVmask}, {});
+        AppendRegisterOperands({kRs3Name}, {});
+        SetRegisterValues<int32_t>({{kRs2Name, kSegmentStrideBytes}});
+        SetSemanticFunction(
+            absl::bind_front(&VsSegmentStrided, sizeof(uint32_t)));
+        break;
+      case SegmentStoreKind::kIndexed:
+        AppendVectorRegisterOperands({data_reg_start}, {});
+        AppendRegisterOperands({kRs1Name}, {});
+        AppendVectorRegisterOperands({kIndexReg, kVmask}, {});
+        AppendRegisterOperands({kRs3Name}, {});
+        for (int s = 0; s < num_segments; s++) {
+          int idx_reg = s / kElementsPerReg;
+          int idx_elem = s % kElementsPerReg;
+          vreg_[kIndexReg + idx_reg]->data_buffer()->Set<int32_t>(
+              idx_elem, s * kSegmentStrideBytes);
+        }
+        SetSemanticFunction(
+            absl::bind_front(&VsSegmentIndexed, sizeof(int32_t)));
+        break;
+    }
+  }
+
+  void FillStoreMemoryWithSentinel(int num_words) {
+    auto* db = state_->db_factory()->Allocate<uint32_t>(num_words);
+    auto span = db->Get<uint32_t>();
+    std::fill(span.begin(), span.end(), kMemorySentinel);
+    state_->StoreMemory(instruction_, kDataStoreAddress, db);
+    db->DecRef();
+  }
+
+  std::vector<uint32_t> ReadStoreMemory(int num_words) {
+    auto* db = state_->db_factory()->Allocate<uint32_t>(num_words);
+    state_->LoadMemory(instruction_, kDataStoreAddress, db, nullptr, nullptr);
+    auto span = db->Get<uint32_t>();
+    std::vector<uint32_t> values(span.begin(), span.end());
+    db->DecRef();
+    return values;
+  }
+
+  int SegmentWordStride() const {
+    return GetParam() == SegmentStoreKind::kUnitStride ? kNumFields
+                                                       : kSegmentStrideWords;
+  }
+};
+
+TEST_P(VsSegmentStoreGuardTest, SubRegisterPartialVlSetsException) {
+  // v28 has size() == 4; reg_mul = 4, num_fields = 2, vl = 1 requires 5 regs.
+  uint32_t vtype =
+      (kSewSettingsByByteSize[sizeof(uint32_t)] << 3) | kLmulSettings[5];
+  ConfigureVectorUnit(vtype, /*avl=*/1);
+  ASSERT_EQ(rv_vector_->vector_length(), 1);
+
+  SetUpSegmentStore(/*data_reg_start=*/28, /*num_segments=*/1);
+  constexpr int kCheckWords = 16;
+  FillStoreMemoryWithSentinel(kCheckWords);
+
+  instruction_->Execute(nullptr);
+
+  EXPECT_TRUE(rv_vector_->vector_exception());
+  EXPECT_THAT(ReadStoreMemory(kCheckWords), Each(Eq(kMemorySentinel)));
+}
+
+TEST_P(VsSegmentStoreGuardTest, MultiRegisterPartialVlSetsException) {
+  // v27 has size() == 5; reg_mul = 4, num_fields = 2, vl = ElementsPerReg + 1
+  // requires max_regs = 6 > 5.
+  constexpr int kNumSegments = kElementsPerReg + 1;
+  uint32_t vtype =
+      (kSewSettingsByByteSize[sizeof(uint32_t)] << 3) | kLmulSettings[5];
+  ConfigureVectorUnit(vtype, /*avl=*/kNumSegments);
+  ASSERT_EQ(rv_vector_->vector_length(), kNumSegments);
+
+  SetUpSegmentStore(/*data_reg_start=*/27, kNumSegments);
+  const int check_words = kNumSegments * SegmentWordStride();
+  FillStoreMemoryWithSentinel(check_words);
+
+  instruction_->Execute(nullptr);
+
+  EXPECT_TRUE(rv_vector_->vector_exception());
+  EXPECT_THAT(ReadStoreMemory(check_words), Each(Eq(kMemorySentinel)));
+}
+
+TEST_P(VsSegmentStoreGuardTest, ExactFitValidBoundaryStoresExpectedData) {
+  // v28 has size() == 4; reg_mul = 2, num_fields = 2, vl = 2 * ElementsPerReg
+  // requires max_regs = 4 == size().
+  constexpr int kNumSegments = 2 * kElementsPerReg;
+  uint32_t vtype =
+      (kSewSettingsByByteSize[sizeof(uint32_t)] << 3) | kLmulSettings[4];
+  ConfigureVectorUnit(vtype, /*avl=*/kNumSegments);
+  ASSERT_EQ(rv_vector_->vector_length(), kNumSegments);
+
+  SetUpSegmentStore(/*data_reg_start=*/28, kNumSegments);
+  const int stride_words = SegmentWordStride();
+  const int total_words = kNumSegments * stride_words;
+  FillStoreMemoryWithSentinel(total_words);
+
+  instruction_->Execute(nullptr);
+
+  EXPECT_FALSE(rv_vector_->vector_exception());
+  EXPECT_EQ(rv_vector_->vstart(), 0);
+
+  std::vector<uint32_t> expected(total_words, kMemorySentinel);
+  for (int s = 0; s < kNumSegments; s++) {
+    int reg_offset = s / kElementsPerReg;
+    int elem = s % kElementsPerReg;
+    for (int f = 0; f < kNumFields; f++) {
+      int reg_no = f * 2 + reg_offset;
+      expected[s * stride_words + f] =
+          static_cast<uint32_t>((reg_no + 1) * 0x100 + elem);
+    }
+  }
+  EXPECT_EQ(ReadStoreMemory(total_words), expected);
+}
+
+TEST_P(VsSegmentStoreGuardTest, ZeroLengthSucceedsWithoutWrites) {
+  // v28 has size() == 4; reg_mul = 4, num_fields = 2, vl = 0 computes
+  // max_regs = 4 <= size(), so no false exception is raised and no writes
+  // occur.
+  uint32_t vtype =
+      (kSewSettingsByByteSize[sizeof(uint32_t)] << 3) | kLmulSettings[5];
+  ConfigureVectorUnit(vtype, /*avl=*/0);
+  ASSERT_EQ(rv_vector_->vector_length(), 0);
+
+  SetUpSegmentStore(/*data_reg_start=*/28, /*num_segments=*/0);
+  constexpr int kCheckWords = 16;
+  FillStoreMemoryWithSentinel(kCheckWords);
+
+  instruction_->Execute(nullptr);
+
+  EXPECT_FALSE(rv_vector_->vector_exception());
+  EXPECT_EQ(rv_vector_->vstart(), 0);
+  EXPECT_THAT(ReadStoreMemory(kCheckWords), Each(Eq(kMemorySentinel)));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SegmentStoreVariants, VsSegmentStoreGuardTest,
+    testing::Values(SegmentStoreKind::kUnitStride, SegmentStoreKind::kStrided,
+                    SegmentStoreKind::kIndexed),
+    [](const testing::TestParamInfo<SegmentStoreKind>& info) {
+      switch (info.param) {
+        case SegmentStoreKind::kUnitStride:
+          return "VsSegment";
+        case SegmentStoreKind::kStrided:
+          return "VsSegmentStrided";
+        case SegmentStoreKind::kIndexed:
+          return "VsSegmentIndexed";
+      }
+      return "Unknown";
+    });
 
 }  // namespace

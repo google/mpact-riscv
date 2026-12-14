@@ -1049,6 +1049,19 @@ void VsSegment(int element_width, const Instruction* inst) {
   int num_elements_per_reg =
       rv_vector->vector_register_byte_length() / element_width;
   int reg_mul = std::max(1, emul / 8);
+  auto* data_op = static_cast<RV32VectorSourceOperand*>(inst->Source(0));
+  int max_regs =
+      reg_mul * (num_fields - 1) +
+      (num_segments + num_elements_per_reg - 1) / num_elements_per_reg;
+  if (max_regs > data_op->size()) {
+    LOG(ERROR) << absl::StrCat(
+        "Reserved encoding error - register group too small (", data_op->size(),
+        ") for nf = ", num_fields, " emul =", emul,
+        " segments = ", num_segments, " el per reg = ", num_elements_per_reg,
+        " - requires ", max_regs, " registers.");
+    rv_vector->set_vector_exception();
+    return;
+  }
   // Set up data buffers.
   auto* db_factory = inst->state()->db_factory();
   auto* data_db = db_factory->Allocate(num_elements * element_width);
@@ -1061,19 +1074,6 @@ void VsSegment(int element_width, const Instruction* inst) {
   auto data2 = data_db->Get<uint16_t>();
   auto data4 = data_db->Get<uint32_t>();
   auto data8 = data_db->Get<uint64_t>();
-
-  auto* data_op = static_cast<RV32VectorSourceOperand*>(inst->Source(0));
-  int max_regs =
-      reg_mul * (num_fields - 1) + num_segments / num_elements_per_reg;
-  if (max_regs > data_op->size()) {
-    LOG(ERROR) << absl::StrCat(
-        "Reserved encoding error - register group too small (", data_op->size(),
-        ") for nf = ", num_fields, " emul =", emul,
-        " segments = ", num_segments, " el per reg = ", num_elements_per_reg,
-        " - requires ", max_regs, " registers.");
-    rv_vector->set_vector_exception();
-    return;
-  }
   uint64_t address = base_address;
   int count = 0;
   for (int segment = start; segment < num_segments; segment++) {
@@ -1152,6 +1152,20 @@ void VsSegmentStrided(int element_width, const Instruction* inst) {
   int num_elements_per_reg =
       rv_vector->vector_register_byte_length() / element_width;
   int reg_mul = std::max(1, emul / 8);
+  auto* data_op = static_cast<RV32VectorSourceOperand*>(inst->Source(0));
+  int max_regs =
+      reg_mul * (num_fields - 1) +
+      (num_segments + num_elements_per_reg - 1) / num_elements_per_reg;
+  if (max_regs > data_op->size()) {
+    LOG(ERROR) << absl::StrCat(
+        "Reserved encoding error - register group too small (", data_op->size(),
+        ") for nf = ", num_fields, " emul =", emul,
+        " segments = ", num_segments,
+        " sew = ", rv_vector->selected_element_width(), " - requires ",
+        max_regs, " registers.");
+    rv_vector->set_vector_exception();
+    return;
+  }
   // Set up data buffers.
   auto* db_factory = inst->state()->db_factory();
   auto* data_db = db_factory->Allocate(num_elements * element_width);
@@ -1164,20 +1178,6 @@ void VsSegmentStrided(int element_width, const Instruction* inst) {
   auto data2 = data_db->Get<uint16_t>();
   auto data4 = data_db->Get<uint32_t>();
   auto data8 = data_db->Get<uint64_t>();
-
-  auto* data_op = static_cast<RV32VectorSourceOperand*>(inst->Source(0));
-  int max_regs =
-      reg_mul * (num_fields - 1) + num_segments / num_elements_per_reg;
-  if (max_regs > data_op->size()) {
-    LOG(ERROR) << absl::StrCat(
-        "Reserved encoding error - register group too small (", data_op->size(),
-        ") for nf = ", num_fields, " emul =", emul,
-        " segments = ", num_segments,
-        " sew = ", rv_vector->selected_element_width(), " - requires ",
-        max_regs, " registers.");
-    rv_vector->set_vector_exception();
-    return;
-  }
   uint64_t segment_address = base_address;
   int count = 0;
   for (int segment = start; segment < num_segments; segment++) {
@@ -1267,6 +1267,20 @@ void VsSegmentIndexed(int index_width, const Instruction* inst) {
   int num_elements_per_reg =
       rv_vector->vector_register_byte_length() / element_width;
   int reg_mul = std::max(1, lmul / 8);
+  auto* data_op = static_cast<RV32VectorSourceOperand*>(inst->Source(0));
+  int max_regs =
+      reg_mul * (num_fields - 1) +
+      (num_segments + num_elements_per_reg - 1) / num_elements_per_reg;
+  if (max_regs > data_op->size()) {
+    LOG(ERROR) << absl::StrCat(
+        "Reserved encoding error - register group too small (", data_op->size(),
+        ") for nf = ", num_fields, " emul = ", emul,
+        " segments = ", num_segments,
+        " sew = ", rv_vector->selected_element_width(), " - requires ",
+        max_regs, " registers.");
+    rv_vector->set_vector_exception();
+    return;
+  }
   // Set up data buffers.
   auto* db_factory = inst->state()->db_factory();
   auto* data_db = db_factory->Allocate(num_elements * element_width);
@@ -1279,20 +1293,6 @@ void VsSegmentIndexed(int index_width, const Instruction* inst) {
   auto data2 = data_db->Get<uint16_t>();
   auto data4 = data_db->Get<uint32_t>();
   auto data8 = data_db->Get<uint64_t>();
-
-  auto* data_op = static_cast<RV32VectorSourceOperand*>(inst->Source(0));
-  int max_regs =
-      reg_mul * (num_fields - 1) + num_segments / num_elements_per_reg;
-  if (max_regs > data_op->size()) {
-    LOG(ERROR) << absl::StrCat(
-        "Reserved encoding error - register group too small (", data_op->size(),
-        ") for nf = ", num_fields, " emul = ", emul,
-        " segments = ", num_segments,
-        " sew = ", rv_vector->selected_element_width(), " - requires ",
-        max_regs, " registers.");
-    rv_vector->set_vector_exception();
-    return;
-  }
   int count = 0;
   for (int segment = start; segment < num_segments; segment++) {
     // Masks are applied on a segment basis.
