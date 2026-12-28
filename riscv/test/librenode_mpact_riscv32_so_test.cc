@@ -108,7 +108,7 @@ using SetConfigType = int32_t (*)(int32_t, const char*[], const char*[],
 using LoadElfType = uint64_t (*)(int32_t, const char*, bool, int32_t*);
 using GetRegInfoSize = int32_t (*)(int32_t);
 using GetRegInfo = int32_t (*)(int32_t, int32_t, char* name, void* info);
-using WriteRegisterType = void (*)(int32_t, int32_t, uint64_t);
+using WriteRegisterType = int32_t (*)(int32_t, uint32_t, uint64_t);
 using DestructType = void (*)(int32_t);
 
 TEST_F(LibRenodeMpactRiscV32SoTest, RunProgram) {
@@ -129,25 +129,27 @@ TEST_F(LibRenodeMpactRiscV32SoTest, RunProgram) {
   DestructType destruct =
       reinterpret_cast<DestructType>(dlsym(lib_, "destruct"));
   // Verify that the function pointers are valid.
-  CHECK_NE(construct, nullptr);
-  CHECK_NE(step, nullptr);
-  CHECK_NE(set_config, nullptr);
-  CHECK_NE(load_elf, nullptr);
-  CHECK_NE(get_reg_info_size, nullptr);
-  CHECK_NE(get_reg_info, nullptr);
+  ASSERT_NE(construct, nullptr);
+  ASSERT_NE(step, nullptr);
+  ASSERT_NE(set_config, nullptr);
+  ASSERT_NE(load_elf, nullptr);
+  ASSERT_NE(get_reg_info_size, nullptr);
+  ASSERT_NE(get_reg_info, nullptr);
+  ASSERT_NE(write_register, nullptr);
+  ASSERT_NE(destruct, nullptr);
   // Construct a simulator instance.
   char cpu_type[] = "Mpact.RiscV32";
   int32_t id = construct(cpu_type, 256);
-  CHECK_GE(id, 0);
+  ASSERT_GE(id, 0);
   // Load the program.
   int32_t status = 0;
   std::string path =
       absl::StrCat(kDepotPath, "/test/testfiles/", kExecFileName);
   uint64_t entry_pt =
       load_elf(id, path.c_str(), /*for_symbols_only=*/false, &status);
-  CHECK_GE(status, 0);
+  ASSERT_GE(status, 0);
   int num_regs = get_reg_info_size(id);
-  CHECK_GT(num_regs, 0);
+  ASSERT_GT(num_regs, 0);
   // Set configuration items.
   const char* kInstProfile = "instProfile";
   const char* kMemProfile = "memProfile";
@@ -160,18 +162,23 @@ TEST_F(LibRenodeMpactRiscV32SoTest, RunProgram) {
   const char* kConfigValues[] = {"1", "1", "0x00030000", "0x00000000",
                                  "0x10000000"};
   status = set_config(id, kConfigItems, kConfigValues, 5);
-  CHECK_EQ(status, 0);
+  ASSERT_EQ(status, 0);
   // Set the pc to the entry point.
+  bool found_pc = false;
   for (int i = 0; i < num_regs; ++i) {
     char name[256];
     RenodeCpuRegister reg_info;
     status = get_reg_info(id, i, name, &reg_info);
+    ASSERT_EQ(status, 0);
     if (strncmp(name, "pc", 2) == 0) {
-      write_register(id, reg_info.index, entry_pt);
+      status =
+          write_register(id, static_cast<uint32_t>(reg_info.index), entry_pt);
+      found_pc = true;
       break;
     }
   }
-  CHECK_EQ(status, 0);
+  ASSERT_TRUE(found_pc);
+  ASSERT_EQ(status, 0);
   // Capture stdout.
   testing::internal::CaptureStdout();
   // Step the program until it completes.
